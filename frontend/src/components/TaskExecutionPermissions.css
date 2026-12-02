@@ -1,0 +1,38 @@
+.execution-permissions {
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid var(--line-soft);
+  font-size: 12px;
+}
+.execution-permissions summary { font-weight: 600; cursor: pointer; }
+.permission-provider-note { margin: 7px 0; color: var(--ink-secondary); }
+.create-workflow-roles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+  gap: 6px 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 8px 8px;
+  border: 1px solid var(--line-soft);
+}
+.create-workflow-roles legend { font-weight: 600; }
+.create-workflow-roles label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px; }
+.create-workflow-roles select { min-width: 0; width: 100%; }
+.permission-fields { display: grid; gap: 7px; padding-top: 6px; }
+.permission-fields p { margin: 0; }
+.permission-reference, .permission-members { min-width: 0; margin: 0; }
+.permission-reference { display: grid; gap: 6px; border: 1px solid var(--line-soft); padding: 4px 6px 6px; }
+.permission-members { display: flex; flex-wrap: wrap; gap: 4px 9px; border: 0; padding: 0; }
+.permission-fields label:not(.permission-checkbox) { display: grid; gap: 3px; }
+.permission-fields input[type=text], .permission-fields select { min-width: 0; width: 100%; font: inherit; }
+.permission-fields .permission-checkbox { display: inline-flex; align-items: center; gap: 4px; }
+.permission-fields .permission-checkbox input { width: auto; margin: 0; }
+.permission-actions { display: flex; align-items: flex-end; gap: 6px; flex-wrap: wrap; }
+.permission-grants { display: grid; gap: 5px; margin: 5px 0; padding: 0; list-style: none; }
+.permission-grants li { display: flex; align-items: flex-start; gap: 7px; justify-content: space-between; overflow-wrap: anywhere; }
+.permission-grants button { flex: 0 0 auto; }
+.execution-handoff-confirmation { display: grid; gap: 6px; border: 1px solid var(--line-soft); padding: 8px; }
+.execution-handoff-confirmation p, .execution-handoff-confirmation ul { margin: 0; }
+.execution-handoff-confirmation ul { padding-left: 20px; overflow-wrap: anywhere; }
+.approval-scope { overflow-wrap: anywhere; }
+.workspace-tool-rules { display: grid; gap: 4px; margin: 0; padding-left: 1.5em; }

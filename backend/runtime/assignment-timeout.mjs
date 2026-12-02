@@ -1,0 +1,1 @@
+export const ASSIGNMENT_TIMEOUT_MS = 60 * 60_000;

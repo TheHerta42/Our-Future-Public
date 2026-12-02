@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>日常聊天 · Our Future</title>
+  <link rel="stylesheet" href="/rooms.css">
+  <link rel="stylesheet" href="/chat.css">
+  <script type="module" src="/chat.js"></script>
+</head>
+<body class="room-shell chat-room">
+  <main class="chat-layout" aria-labelledby="room-title">
+    <header class="chat-heading">
+      <div class="chat-heading-room">
+        <nav class="room-switch" aria-label="切换空间">
+          <a href="/?source=hub" aria-label="协作控制台"><span class="room-full">协作控制台</span><span class="room-short">控制台</span></a>
+          <h1 id="room-title"><a id="chat-link" href="/chat.html" aria-current="page" aria-label="日常聊天"><span class="room-full">日常聊天</span><span class="room-short">聊天</span></a></h1>
+        </nav>
+        <p id="members"></p>
+      </div>
+      <label class="project-label" for="project">项目
+        <select id="project" disabled><option>正在读取…</option></select>
+      </label>
+    </header>
+    <div id="read-error" class="alert" role="status" hidden>
+      <span id="read-error-text"></span>
+      <button id="refresh" type="button" class="text-action">重试连接</button>
+    </div>
+    <div class="history-nav" id="history" hidden>
+      <button type="button" id="older">查看更早消息</button>
+      <button type="button" id="latest" hidden>返回最新</button>
+    </div>
+    <section id="scroll" class="chat-scroll" aria-label="聊天记录" tabindex="0">
+      <div id="empty" class="empty"><h2 id="empty-title">正在读取聊天记录…</h2><p id="empty-note"></p></div>
+      <ol id="turns" class="turns" aria-live="polite" aria-relevant="additions text"></ol>
+    </section>
+    <div id="write-error" class="alert" role="alert" hidden></div>
+    <form id="composer">
+      <label for="draft" class="visually-hidden">日常消息</label>
+      <textarea id="draft" rows="2" maxlength="16000" placeholder="说点什么…" disabled></textarea>
+      <div class="composer-foot">
+        <span class="keyboard-hint">Enter 发送 · Shift + Enter 换行</span>
+        <button id="send" type="submit" disabled>发送</button>
+      </div>
+    </form>
+  </main>
+  <dialog class="message-reader" id="message-reader" aria-labelledby="reader-title">
+    <div class="reader-head">
+      <h2 id="reader-title"></h2>
+      <form method="dialog"><button class="message-action" autofocus>关闭</button></form>
+    </div>
+    <p id="reader-text"></p>
+  </dialog>
+</body>
+</html>

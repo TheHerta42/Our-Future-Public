@@ -1,0 +1,44 @@
+/* The space switch lives inside each room's existing header. */
+body.room-shell { display:flex; flex-direction:column; min-height:100%; margin:0 }
+body.room-shell > #root { flex:1; min-height:0; height:auto }
+
+.room-switch {
+  --room-ink:#62596d;
+  --room-selected:#30283e;
+  --room-line:#77588e;
+  --room-hover:#eee9ef;
+  display:inline-flex;
+  align-items:stretch;
+  flex:none;
+  font:600 13px/1.4 'Microsoft YaHei UI','PingFang SC',system-ui,sans-serif;
+  white-space:nowrap;
+}
+.room-switch a {
+  display:inline-flex;
+  align-items:center;
+  min-height:32px;
+  padding:0 .6rem;
+  color:var(--room-ink);
+  text-decoration:none;
+}
+.room-switch h1 { display:flex; margin:0; font:inherit; letter-spacing:normal }
+.room-switch a[aria-current="page"] { color:var(--room-selected); box-shadow:inset 0 -2px var(--room-line) }
+.room-switch a:hover { color:var(--room-selected); background:var(--room-hover) }
+.room-switch a:focus-visible { outline:2px solid var(--room-line); outline-offset:-3px }
+.cmd-topbar .room-switch {
+  --room-ink:#c6cbd6;
+  --room-selected:#fff;
+  --room-line:#d6c3ef;
+  --room-hover:#292c39;
+  border-right:1px solid var(--obsidian-border);
+}
+.room-switch .room-short { display:none }
+@media (max-width:1200px) {
+  .cmd-topbar .room-switch .room-full { display:none }
+  .cmd-topbar .room-switch .room-short { display:inline }
+  .cmd-topbar .room-switch a { padding-inline:.45rem }
+}
+@media (max-width:480px) {
+  .room-switch .room-full { display:none }
+  .room-switch .room-short { display:inline }
+}

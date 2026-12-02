@@ -1,0 +1,64 @@
+.inspector-disclosure.inspector-card {
+  display: block;
+  padding: 0;
+}
+
+.inspector-disclosure > h3 {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.inspector-disclosure > h3 > button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  font: inherit;
+  text-align: left;
+}
+
+.inspector-disclosure > h3 > button:hover {
+  background: var(--bg-hover);
+}
+
+.inspector-chevron {
+  margin-inline-start: auto;
+  flex: none;
+}
+
+.inspector-disclosure button[aria-expanded='true'] > .inspector-chevron {
+  transform: rotate(90deg);
+}
+
+.inspector-disclosure > .inspector-section-content:not([hidden]) {
+  display: grid;
+  gap: 8px;
+  padding: 0 12px 10px;
+}
+
+.inspector-outcome-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.inspector-more-runs {
+  justify-self: start;
+}
+
+.task-models-summary {
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.task-models-summary summary {
+  cursor: pointer;
+}
+
+.task-models-summary dd {
+  overflow-wrap: anywhere;
+}

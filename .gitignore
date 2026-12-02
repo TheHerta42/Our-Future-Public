@@ -1,0 +1,42 @@
+# Installed dependencies and generated files
+node_modules/
+dist/
+out/
+coverage/
+.npm-cache/
+*.tsbuildinfo
+
+# Hub databases, logs, workspaces and local integration settings
+/backend/data/
+/desktop/logs/
+logs/
+runs/
+*.log
+*.sqlite*
+*.db
+*.db-*
+*.local.*
+*.integrations.json
+*.codex.json
+*.directory-grants.json
+run-grants/
+*.jsonl
+*.ndjson
+.env
+.env.*
+.npmrc
+*.key
+*.pem
+*.pfx
+.agents/
+.codex/
+.gemini/
+.dsh/
+.workspace/
+
+# Editor and OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
