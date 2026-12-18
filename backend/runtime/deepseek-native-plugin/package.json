@@ -4,7 +4,7 @@
   "description": "Explicitly scoped Our Future workspace link for DeepSeek Harness Desktop",
   "type": "module",
   "main": "./index.js",
-  "files": ["index.js", "directory-grants.js", "desktop-turns.js", "turn-tools.js", "hub-tool-names.js", "model-limits.js", "cordis.patch.yml", "README.md"],
+  "files": ["index.js", "directory-grants.js", "desktop-turns.js", "context-pressure.js", "turn-tools.js", "hub-tool-names.js", "model-limits.js", "cordis.patch.yml", "README.md"],
   "engines": { "dsh": ">=0.2.2-rc.3 <0.3.0" },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 }

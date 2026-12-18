@@ -22,7 +22,7 @@ const mediaTypes = new Map([
 ]);
 const binaryExtensions = new Set(['.pdf', '.docx', '.xlsx', '.png', '.jpg', '.jpeg']);
 
-const PDF_EXTRACTOR = String.raw`
+const PDF_READER = String.raw`
 import json
 import sys
 
@@ -46,6 +46,34 @@ try:
     with pymupdf.open(stream=data, filetype="pdf") as document:
         if document.needs_pass:
             result("password_required")
+            sys.exit(0)
+        if len(sys.argv) == 4:
+            # Static PDF preview: a single pinned page, never a URL, embedded
+            # application, action, form submission, or another path on disk.
+            import base64
+            import math
+            number, width, height = map(int, sys.argv[1:])
+            if not 1 <= number <= len(document):
+                result("page_missing", pages=len(document))
+                sys.exit(0)
+            page = document[number - 1]
+            rect = page.rect
+            if not all(math.isfinite(n) and 0.01 <= n <= 100000 for n in (rect.width, rect.height)):
+                raise ValueError("invalid page geometry")
+            scale = min(width / rect.width, height / rect.height)
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csRGB, alpha=False)
+            if pix.width > width + 1 or pix.height > height + 1:
+                raise ValueError("unexpected page dimensions")
+            canvas = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, width, height), False)
+            canvas.clear_with(255)
+            pix.set_origin(max(0, (width - pix.width) // 2), max(0, (height - pix.height) // 2))
+            canvas.copy(pix, canvas.irect)
+            try:
+                text = page.get_text()[:4000].strip()
+            except Exception:
+                text = ""
+            result("preview", pages=len(document), text=text,
+                   png=base64.b64encode(canvas.tobytes("png")).decode("ascii"))
             sys.exit(0)
         pages = min(len(document), 80)
         remaining = 24000
@@ -86,26 +114,64 @@ async function pdfPython() {
   return null;
 }
 
-async function extractPdf(data) {
+// Both paths run a fixed reader with bytes on stdin. Never interpolate project
+// paths, PDF text, or a caller-specified script in the interpreter arguments.
+async function readPdf(data, preview) {
   const executable = await pdfPython();
   if (!executable) return { status: 'unavailable' };
   const envNames = new Set(['SYSTEMROOT', 'WINDIR', 'PATH', 'TEMP', 'TMP']);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => envNames.has(key.toUpperCase())));
   try {
-    const processResult = runExecutable(executable, ['-I', '-B', '-c', PDF_EXTRACTOR], {
-      cwd: REFERENCE_MODULE_DIR, env, windowsHide: true, maxBuffer: PDF_OUTPUT_LIMIT, timeout: 5_000,
+    const args = preview ? [preview.pdfPage, preview.width, preview.height].map(String) : [];
+    const processResult = runExecutable(executable, ['-I', '-B', '-c', PDF_READER, ...args], {
+      cwd: REFERENCE_MODULE_DIR, env, windowsHide: true, timeout: 5_000,
+      maxBuffer: preview ? 10 * 1024 * 1024 : PDF_OUTPUT_LIMIT, signal: preview?.signal,
     });
     const stdin = processResult.child.stdin;
     stdin.on('error', () => {});
     stdin.end(data);
     const { stdout } = await processResult;
     const result = JSON.parse(stdout);
+    if (preview) return result;
     if (result.status === 'extracted' && typeof result.content === 'string') return result;
     if (['invalid', 'no_text', 'password_required'].includes(result.status)) {
       return { status: result.status, ...(result.truncated && { truncated: true }) };
     }
-  } catch { /* The original approved bytes remain available. */ }
+  } catch { preview?.signal?.throwIfAborted(); }
   return { status: 'unavailable' };
+}
+
+export async function previewPdfPage(data, { width, height, pdfPage = 1, signal }) {
+  signal?.throwIfAborted();
+  if (!Number.isSafeInteger(pdfPage) || pdfPage < 1 ||
+      !Number.isInteger(width) || width < 320 || width > 1920 ||
+      !Number.isInteger(height) || height < 240 || height > 1200) {
+    throw new HubError(400, 'INVALID_PDF_PREVIEW', '页码从 1 开始。预览宽度为 320–1920，高度为 240–1200。');
+  }
+  if (data.length > MAX_BYTES) throw tooLarge();
+  if (!data.subarray(0, 1024).includes('%PDF-')) {
+    throw new HubError(422, 'INVALID_PDF', '未找到 PDF 文件头，请核对文件。');
+  }
+  const result = await readPdf(data, { width, height, pdfPage, signal });
+  signal?.throwIfAborted();
+  if (result.status === 'page_missing') {
+    throw new HubError(400, 'PDF_PAGE_MISSING', '这份 PDF 共 ' + result.pages + ' 页，请调整预览页码。');
+  }
+  if (result.status === 'password_required') {
+    throw new HubError(422, 'PDF_LOCKED', '这份 PDF 需要密码，无法直接预览。');
+  }
+  if (result.status === 'invalid') {
+    throw new HubError(422, 'INVALID_PDF', '此 PDF 页面无法渲染，请检查文件是否完整。');
+  }
+  const png = Buffer.from(result.status === 'preview' && typeof result.png === 'string' ? result.png : '', 'base64');
+  if (!Number.isSafeInteger(result.pages) || result.pages < pdfPage || png.length < 24 ||
+      !png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ||
+      png.readUInt32BE(16) !== width || png.readUInt32BE(20) !== height) {
+    throw new HubError(503, 'PDF_PREVIEW_UNAVAILABLE', '本机 PDF 阅读组件未能生成预览。请核对 PyMuPDF 环境或使用 read_reference_file 读取正文。');
+  }
+  return { width, height, pdfPage, pdfPages: result.pages, png,
+    text: String(result.text ?? '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').slice(0, 4000),
+    sourceSha256: createHash('sha256').update(data).digest('hex') };
 }
 
 const unavailable = () => new HubError(404, 'REFERENCE_UNAVAILABLE', '参考路径不可用，或经过了重解析点、链接或特殊文件。');
@@ -406,7 +472,7 @@ export async function readReferenceContent(grant, targetPath, { blockedPaths } =
   const sha256 = createHash('sha256').update(data).digest('hex');
   const extension = extname(path).toLowerCase();
   if (extension === '.pdf') {
-    const { content, ...extraction } = await extractPdf(data);
+    const { content, ...extraction } = await readPdf(data);
     return { path, mediaType: mediaTypes.get(extension), contentEncoding: content === undefined ? 'base64' : 'utf8',
       content: content ?? data.toString('base64'), size: data.length, sha256, extraction };
   }

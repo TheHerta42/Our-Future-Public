@@ -3,6 +3,27 @@ import { HubError } from './store.mjs';
 const PAGE_SIZE = 50;
 const HEARTBEAT_MS = 15_000;
 
+// A browser limits simultaneous HTTP/1 connections to this origin. Each old
+// console keeps two SSE streams open, so three tabs could block even /health.
+// Reserve space for ordinary requests. Only subscriptions rotate, never jobs.
+// Both event endpoints resume using the last acknowledged event id.
+const browserStreams = new WeakMap();
+const MAX_BROWSER_STREAMS = 4;
+function reserveBrowserStream(req, signal, end) {
+  if (req.httpVersionMajor !== 1 || !req.headers['sec-fetch-mode']) return () => {};
+  let clients = browserStreams.get(signal);
+  if (!clients) browserStreams.set(signal, clients = new Map());
+  const key = JSON.stringify([req.socket.remoteAddress, req.headers['user-agent']]);
+  let streams = clients.get(key);
+  if (!streams) clients.set(key, streams = new Set());
+  if (streams.size >= MAX_BROWSER_STREAMS) streams.values().next().value();
+  streams.add(end);
+  return () => {
+    streams.delete(end);
+    if (!streams.size) clients.delete(key);
+  };
+}
+
 function requestCursor(req) {
   const raw = req.headers['last-event-id'] || new URL(req.url, 'http://localhost').searchParams.get('after');
   if (raw === null) return undefined;
@@ -16,7 +37,7 @@ function requestCursor(req) {
 export function streamTimeline(req, res, store, projectId, taskId, signal, authorize = () => true) {
   const cursor = requestCursor(req) ?? 0;
   store.requireTask(projectId, taskId, 'user');
-  return streamFrames(res, { cursor, type: 'timeline', signal, authorize,
+  return streamFrames(req, res, { cursor, type: 'timeline', signal, authorize,
     subscribe: listener => store.subscribeTimeline(projectId, taskId, listener),
     read: after => store.timeline(projectId, taskId, 'user', { after, limit: PAGE_SIZE }),
   });
@@ -24,7 +45,7 @@ export function streamTimeline(req, res, store, projectId, taskId, signal, autho
 
 export function streamOperatorNotices(req, res, store, signal, authorize = () => true) {
   const previous = requestCursor(req);
-  return streamFrames(res, {
+  return streamFrames(req, res, {
     cursor: previous ?? store.latestTimelineEventId(), baseline: previous === undefined,
     type: 'operator-notice', signal, authorize,
     subscribe: listener => store.subscribeOperatorNotices(listener),
@@ -32,7 +53,7 @@ export function streamOperatorNotices(req, res, store, signal, authorize = () =>
   });
 }
 
-function streamFrames(res, { cursor, baseline = false, type, signal, authorize, subscribe, read }) {
+function streamFrames(req, res, { cursor, baseline = false, type, signal, authorize, subscribe, read }) {
   if (signal.aborted) throw new HubError(503, 'HUB_CLOSING', 'Hub is shutting down');
 
   res.writeHead(200, {
@@ -41,6 +62,7 @@ function streamFrames(res, { cursor, baseline = false, type, signal, authorize, 
   });
   res.flushHeaders();
 
+  const release = reserveBrowserStream(req, signal, end);
   let disposed = false;
   let backpressured = false;
   let scheduled = false;
@@ -53,6 +75,7 @@ function streamFrames(res, { cursor, baseline = false, type, signal, authorize, 
   function dispose() {
     if (disposed) return;
     disposed = true;
+    release();
     unsubscribe();
     clearInterval(heartbeat);
     res.off('drain', drain);
@@ -60,6 +83,7 @@ function streamFrames(res, { cursor, baseline = false, type, signal, authorize, 
   }
 
   function end() {
+    if (disposed) return;
     dispose();
     res.end();
   }

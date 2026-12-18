@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { HUB_PERMISSION_TOOLS, HUB_PERMISSION_TOOL_TIMEOUT_MS, HUB_RECEIPT_TOOLS } from './hub-tool-names.js';
+import { GEMINI_TASK_TOOLS, HUB_PERMISSION_TOOLS, HUB_PERMISSION_TOOL_TIMEOUT_MS, HUB_RECEIPT_TOOLS } from './hub-tool-names.js';
 
-const hubTools = new Set([...HUB_RECEIPT_TOOLS, ...HUB_PERMISSION_TOOLS]);
-const longerCalls = new Set([...HUB_PERMISSION_TOOLS, 'read_context']);
+const hubTools = new Set(['request_collaboration', ...HUB_RECEIPT_TOOLS, ...HUB_PERMISSION_TOOLS, ...GEMINI_TASK_TOOLS]);
+const longerCalls = new Set([...HUB_PERMISSION_TOOLS, ...GEMINI_TASK_TOOLS, 'read_context']);
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

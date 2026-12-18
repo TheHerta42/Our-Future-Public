@@ -10,13 +10,32 @@
 .task-model-fields legend { padding: 0 3px; font-weight: 600; }
 .task-model-row, .task-model-row label { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .task-model-row label { flex: 1; }
-.task-model-row label span { flex: 0 0 3em; }
+.task-model-row label span { flex: 0 0 min(40%, 7.5em); overflow-wrap: anywhere; }
+.task-model-row[data-desktop] { padding-top: 7px; margin-top: 3px; border-top: 1px solid var(--line-soft); }
+.task-model-row[data-desktop] label span { font-weight: 600; line-height: 1.35; text-wrap: balance; }
+.task-model-row label small { display: block; font-weight: 400; color: var(--ink-secondary); font-size: 11px; }
+.task-model-row .ghost-link-btn { flex-shrink: 0; }
 .task-model-row select { min-width: 0; flex: 1; text-overflow: ellipsis; }
-.hierarchy-col-tasks .inline-create-form { min-height: 0; flex-shrink: 1; overflow-y: auto; }
+.task-model-row-with-note { flex-wrap: wrap; }
+.task-model-note { flex-basis: 100%; margin: 0; color: var(--ink-secondary); overflow-wrap: anywhere; }
 .task-model-editor { display: grid; gap: 6px; padding-block: 7px; }
 .task-model-editor p { margin: 0; color: var(--ink-secondary); font-size: 11px; }
 .task-model-editor .task-model-row { flex-wrap: wrap; }
+.task-model-row label.wb-reasoning { flex: 1 0 min(100%, 234px); padding-block: 4px; }
+.task-model-row .wb-reasoning > span { color: var(--ink-secondary); font-size: 13px; }
+.st-models label.wb-reasoning, .dispatch-model-settings label.wb-reasoning {
+  display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;
+  font-size:14px; padding:9px 0; color:var(--ink-secondary);
+}
+.st-models .wb-reasoning select, .dispatch-model-settings .wb-reasoning select {
+  color:var(--ink-primary); border:1px solid var(--line-soft); background:white;
+  border-radius:9px; min-height:34px; padding:5px 10px; max-width:100%; cursor:pointer;
+}
+.wb-reasoning select:disabled { cursor:default; opacity:.75; }
 .task-model-editor label { min-width: min(145px, 100%); font-size: 12px; }
 .task-model-editor select { padding: 4px; font: inherit; }
 .task-model-editor [role=status] { color: var(--ink-secondary); font-size: 11px; }
 .task-model-editor [role=alert] { width: 100%; color: var(--danger, #a43229); font-size: 12px; }
+.task-model-search { flex-basis:100%; display:flex; align-items:center; gap:8px; color:var(--ink-secondary); font-size:11px; min-width:0; }
+.task-model-search input[type=search] { border:1px solid var(--line-soft); border-radius:6px; padding:4px 7px; min-width:0; flex:1; height:28px; font:inherit; }
+.task-model-search span { white-space:nowrap; }

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import type { AdapterCallOptions } from '../api/hubAdapter';
-import { getMemberProfile } from '../constants/members';
+import { getMemberProfile, isWorkBuddyMember } from '../constants/members';
 import { modelAvailabilityNote } from '../lib/modelAvailability';
 import type { AssistantMemberId, RunnerModelCapabilities, TaskControlRequest, TaskSummary, WorkflowAssistance, WorkflowInfo } from '../types/hub';
 import { ExecutorHandoffConfirmation } from './TaskExecutionPermissions';
@@ -107,7 +107,7 @@ export function WorkflowDelegationForm({
       (draft.kind === 'assist' ? text.trim() : recipient !== owner || model)));
 
   useEffect(() => {
-    if (draft.kind !== 'retarget' || !recipient || !getModels) return;
+    if (draft.kind !== 'retarget' || !recipient || isWorkBuddyMember(recipient) || !getModels) return;
     const controller = new AbortController();
     const member = recipient;
     void getModels(member, { signal: controller.signal }).then(result => {
@@ -148,10 +148,12 @@ export function WorkflowDelegationForm({
       <select value={recipient} disabled={disabled}
         onChange={event => { setRecipient(event.target.value as AssistantMemberId | ''); setProbed(undefined); setModel(''); }}>
         <option value="">请选择助手</option>
+        {isWorkBuddyMember(recipient) && !recipients.includes(recipient) && <option value={recipient} disabled>{getMemberProfile(recipient).name}（当前不可派）</option>}
         {recipients.map(member => <option value={member} key={member}>{getMemberProfile(member).name}</option>)}
       </select>
     </label>}
-    {draft.kind === 'retarget' && <>
+    {draft.kind === 'retarget' && isWorkBuddyMember(recipient) && <span>使用 {getMemberProfile(recipient).name} 桌面客户端当前模型。</span>}
+    {draft.kind === 'retarget' && !isWorkBuddyMember(recipient) && <>
       <label className="workflow-decision-field">本棒模型
         <select value={model} disabled={disabled} onChange={event => setModel(event.target.value)}>
           <option value="">{recipient === owner ? '保留当前设置' : '沿用接手人的事项设置'}</option>

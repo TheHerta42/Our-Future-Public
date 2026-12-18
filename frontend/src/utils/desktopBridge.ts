@@ -5,7 +5,7 @@ export interface DesktopAppStatus {
   hubOrigin: string | null;
   hubStatus: 'starting' | 'running' | 'stopped' | 'error';
   hubVersion?: string | null;
-  hubMode: 'hub';
+  hubMode: 'demo' | 'hub';
   dbPath: string | null;
   logDir: string | null;
   lastError: string | null;

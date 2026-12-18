@@ -4,6 +4,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, normalize } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
+import { acceptsEffort } from '../reasoning.mjs';
 
 function sameDirectory(left, right) {
   if (typeof left !== 'string') return false;
@@ -105,6 +106,7 @@ async function withAppServer(executable, directory, spawnProcess, use, signal, c
 
 export async function readCodexModelCatalog(request) {
   const ids = new Set();
+  const efforts = new Map();
   const cursors = new Set();
   let cursor;
   let catalogDefault = null;
@@ -114,13 +116,18 @@ export async function readCodexModelCatalog(request) {
     for (const entry of page.data) {
       if (entry?.hidden || typeof entry?.model !== 'string' || !/^[a-z0-9][a-z0-9._/-]{0,127}$/i.test(entry.model)) continue;
       ids.add(entry.model);
+      if (Array.isArray(entry.supportedReasoningEfforts)) {
+        const supported = entry.supportedReasoningEfforts.map(option => option?.reasoningEffort)
+          .filter(value => typeof value === 'string' && value.length > 0);
+        efforts.set(entry.model, { supported, defaultEffort: entry.defaultReasoningEffort });
+      }
       if (entry.isDefault) catalogDefault = entry.model;
     }
     cursor = page.nextCursor;
     if (cursor && (typeof cursor !== 'string' || cursors.has(cursor))) throw new Error('Invalid model catalog cursor');
     if (cursor) cursors.add(cursor);
   } while (cursor);
-  return { ids, catalogDefault };
+  return { ids, catalogDefault, efforts };
 }
 
 export function probeCodexModels({ executable, codexHome, spawnProcess = spawn, clientConfig = true },
@@ -138,10 +145,18 @@ export function probeCodexModels({ executable, codexHome, spawnProcess = spawn, 
       return { probed: true, authStatus: 'ready', candidates: [], defaultModel: null,
         switchSupported: false, note: 'model_catalog_unavailable' };
     }
-    const { ids, catalogDefault } = await readCodexModelCatalog(request);
+    const { ids, catalogDefault, efforts } = await readCodexModelCatalog(request);
     const configured = clientConfig ? config.model : null;
+    const defaultModel = configured ? (ids.has(configured) ? configured : null) : catalogDefault;
+    // The desktop App Server can override reasoning per turn. A plain CLI
+    // probe is not sufficient proof that its launch path can do the same.
+    const reasoning = clientConfig ? [...efforts].flatMap(([model, { supported, defaultEffort }]) => {
+      const levels = [...new Set(supported.filter(value => acceptsEffort('codex', value)))];
+      const preferred = levels.includes(config.model_reasoning_effort) ? config.model_reasoning_effort : defaultEffort;
+      return levels.length ? [{ model, levels, current: levels.includes(preferred) ? preferred : null }] : [];
+    }) : [];
     return { probed: true, authStatus: 'ready', candidates: [...ids], switchSupported: ids.size > 0,
-      defaultModel: configured ? (ids.has(configured) ? configured : null) : catalogDefault };
+      ...(reasoning.length && { reasoning }), defaultModel };
   }, signal, codexHome, codexClientEnvironment());
 }
 

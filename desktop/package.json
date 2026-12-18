@@ -1,13 +1,14 @@
 {
   "name": "our-future-public-desktop",
-  "version": "0.1.0",
+  "version": "3.1.0",
   "private": true,
-  "description": "Our Future 三助手协作平台 Windows 桌面端（Electron 壳 + 后台托管本机 Hub）",
+  "description": "Our Future 本地多助手协作工作台",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "start:dev": "electron . --dev",
-    "test": "node --test test/desktop.test.mjs"
+    "start:demo": "electron . -- --demo",
+    "start:dev": "electron . -- --dev",
+    "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
     "electron": "^35.2.0"

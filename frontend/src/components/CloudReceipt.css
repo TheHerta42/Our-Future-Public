@@ -1,0 +1,11 @@
+.cloud-receipt { color:#263451; font-size:14px; line-height:1.7; display:grid; gap:14px; min-width:0; grid-template-columns:minmax(0,1fr) }
+.cloud-receipt-origin { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; color:#596780; font-size:13px }
+.cloud-receipt-origin b { color:#09705f }
+.cloud-receipt-origin span { background:#eeefff; color:#4b50a5; border-radius:8px; padding:2px 8px }
+.cloud-receipt-summary,.cloud-receipt-body { overflow-wrap:anywhere; white-space:pre-wrap }
+.cloud-receipt-body { padding:14px; background:#f6f8fc; margin-top:8px; border-radius:10px; max-height:35vh; overflow:auto }
+.cloud-receipt summary { cursor:pointer; font-weight:600; color:#4650a7 }
+.cloud-receipt small { color:#5a6781;font-size:13px }
+.cloud-receipt [role="alert"] { margin:0; color:#924211 }
+.cloud-receipt footer { display:flex; align-items:center; justify-content:flex-end; gap:12px; flex-wrap:wrap; padding-top:14px; border-top:1px solid #e2e6f0 }
+.cloud-receipt footer .desk-inline-link { margin-right:auto; color:#616c83; font-size:13px }

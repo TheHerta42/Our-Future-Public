@@ -33,7 +33,7 @@ function makeChunk(type, data) {
 }
 
 /**
- * 程序化生成 32x32 三色方块 PNG，
+ * 程序化生成 32x32 墨黑三色方印 PNG（Codex钴蓝 / Antigravity朱琥珀 / DeepSeek翡翠青），
  * 用于窗口图标与 Windows 系统托盘，无需外部图片资源依赖。
  */
 function buildBrandPngBuffer(size = 32) {
@@ -69,7 +69,7 @@ function buildBrandPngBuffer(size = 32) {
     setPixel(x, lineY + 1, 243, 241, 235, 160);
   }
 
-  // 3. 三个方块共用同一基线。
+  // 3. 三助手高反差方印：Codex(#4c7bf4)、Antigravity(#f0732a)、DeepSeek(#17b8a3)
   const fillRect = (x0, y0, w, h, rgb) => {
     for (let dy = 0; dy < h; dy += 1) {
       for (let dx = 0; dx < w; dx += 1) {

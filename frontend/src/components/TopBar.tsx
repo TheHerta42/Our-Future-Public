@@ -11,9 +11,13 @@ import {
   PanelLeftOpen,
   PanelRight,
   Radio,
+  Network,
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
+  UsersRound,
+  Search,
   WifiOff,
 } from 'lucide-react';
 import {
@@ -22,30 +26,47 @@ import {
   getTaskModeLabel,
   getTaskOwnerLabel,
   getTaskStatusLabel,
+  isWorkBuddyMember,
 } from '../constants/members';
+import type { WorkBuddyPairingApi } from '../api/workBuddyPairing';
+import type { GeminiAccountsApi } from '../api/geminiAccounts';
 import type { RightDrawerTab } from '../hooks/useConsoleState';
 import type {
+  DataSourceMode,
   HubHealthInfo,
   MemberConnectionInfo,
   ProjectSummary,
   TaskSummary,
   WorkbenchApproval,
   WorkbenchApprovalDecision,
+  WorkBuddyMap,
+  WorkBuddyMember,
 } from '../types/hub';
 import { getDesktopBridge } from '../utils/desktopBridge';
 import { MemberEmblem } from './MemberBadge';
 import { WorkbenchApprovalsPanel } from './WorkbenchApprovalsPanel';
+import { WorkBuddyPairingPanel } from './WorkBuddyPairingPanel';
+import { GeminiAccountsPanel } from './GeminiAccountsPanel';
 
 interface TopBarProps {
+  onStation?: () => void;
+  onSwitchLocation?: () => void;
+  sourceMode: DataSourceMode;
   hubUrl: string;
   health: HubHealthInfo;
   memberConnections: MemberConnectionInfo[];
+  connectionRequest?: { member: WorkBuddyMember };
+  bridgePairingApis?: WorkBuddyMap<WorkBuddyPairingApi>;
+  geminiAccountsApi?: GeminiAccountsApi;
   project: ProjectSummary | null;
   task: TaskSummary | null;
   projectDrawerOpen: boolean;
   rightDrawerOpen: boolean;
   rightDrawerTab: RightDrawerTab;
-  totalInboxCount: number | null;
+  operatorInboxCount: number | null;
+  operatorInboxOpen: boolean;
+  demoDelayMs: number;
+  demoDisconnected: boolean;
   pendingApprovals: WorkbenchApproval[] | null;
   approvalAttention: number;
   approvalsError: string | null;
@@ -55,19 +76,30 @@ interface TopBarProps {
   onToggleOverviewDrawer: () => void;
   onToggleInboxDrawer: () => void;
   onRefresh: () => void;
-  onSwitchSource: (customHubUrl?: string) => void;
+  onSwitchSource: (mode: DataSourceMode, customHubUrl?: string) => void;
+  onChangeDelayMs: (delayMs: number) => void;
+  onChangeDisconnected: (disconnected: boolean) => void;
 }
 
 export function TopBar({
+  onStation,
+  onSwitchLocation,
+  sourceMode,
   hubUrl,
   health,
   memberConnections,
+  connectionRequest,
+  bridgePairingApis = {},
+  geminiAccountsApi,
   project,
   task,
   projectDrawerOpen,
   rightDrawerOpen,
   rightDrawerTab,
-  totalInboxCount,
+  operatorInboxCount,
+  operatorInboxOpen,
+  demoDelayMs,
+  demoDisconnected,
   pendingApprovals,
   approvalAttention,
   approvalsError,
@@ -78,6 +110,8 @@ export function TopBar({
   onToggleInboxDrawer,
   onRefresh,
   onSwitchSource,
+  onChangeDelayMs,
+  onChangeDisconnected,
 }: TopBarProps) {
   const [activePopover, setActivePopover] = useState<'none' | 'source' | 'members' | 'approvals'>(
     'none',
@@ -86,6 +120,15 @@ export function TopBar({
   const [restartingHub, setRestartingHub] = useState(false);
   const desktopBridge = getDesktopBridge();
   const seenApprovalIds = useRef(new Set<string>());
+
+  useEffect(() => {
+    if (!connectionRequest) return;
+    setActivePopover('members');
+    const frame = requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(`[data-member-connection="${connectionRequest.member}"]`)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [connectionRequest]);
 
   useEffect(() => {
     if (approvalAttention) setActivePopover('approvals');
@@ -153,14 +196,14 @@ export function TopBar({
           ) : (
             <PanelLeftOpen size={15} aria-hidden="true" />
           )}
-          <span>项目与事项</span>
+          <span>工作台</span>
         </button>
 
         <nav className="room-switch" aria-label="切换空间">
           <a href="/" aria-current="page" aria-label="协作控制台">
             <span className="room-full">协作控制台</span><span className="room-short">控制台</span>
           </a>
-          <a href="/chat.html" aria-label="日常聊天">
+          <a href="/chat.html?project=our-future-daily" aria-label="日常聊天">
             <span className="room-full">日常聊天</span><span className="room-short">聊天</span>
           </a>
         </nav>
@@ -188,7 +231,7 @@ export function TopBar({
                 {getTaskOwnerLabel(task)}：{getMemberProfile(task.currentOwner).name}
               </span>
               <span className={`status-pill status-${task.status}`}>
-                {getTaskStatusLabel(task.status)}
+                {getTaskStatusLabel(task)}
               </span>
             </button>
           ) : (
@@ -203,6 +246,15 @@ export function TopBar({
       </div>
 
       <div className="cmd-topbar-right">
+        {onStation && <button type="button" className="cmd-seg-btn station-trigger" onClick={() => {
+          setActivePopover('none'); onStation();
+        }} title="中转站 · 连接、模型和调度 (Ctrl+Alt+J)" aria-label="打开中转站" aria-haspopup="dialog">
+          <Network size={16} aria-hidden="true"/><span>中转站</span>
+        </button>}
+        {onSwitchLocation && <button type="button" className="cmd-seg-btn switch-trigger"
+          onClick={onSwitchLocation} title="搜索项目和事项 (Ctrl+K)" aria-label="快速切换项目和事项">
+          <Search size={15}/><kbd>Ctrl K</kbd>
+        </button>}
         {pendingApprovals && (
           <button type="button"
             className={`cmd-seg-btn workbench-approval-trigger ${pendingApprovals.length > 0 ? 'has-pending' : ''}`}
@@ -211,11 +263,10 @@ export function TopBar({
             aria-expanded={activePopover === 'approvals'}
             onClick={() => setActivePopover((previous) => previous === 'approvals' ? 'none' : 'approvals')}>
             <ShieldCheck size={14} aria-hidden="true" />
-            <span>权限审批</span>
+            <span className="segment-word">权限审批</span>
             <span className="count-pill">{approvalsError ? '!' : pendingApprovals.length}</span>
           </button>
         )}
-        {/* 我与Codex / Antigravity / DeepSeek的连接状态一览 */}
         <button
           type="button"
           className={`members-conn-btn ${
@@ -223,12 +274,13 @@ export function TopBar({
           } ${hasAuthWarning ? 'has-warn' : ''}`}
           data-testid="member-connections-trigger"
           aria-expanded={activePopover === 'members'}
-          aria-label="查看我与三助手的连接情况"
-          title="查看我与Codex、Antigravity、DeepSeek的实时连接状态"
+          aria-label="查看助手连接"
+          title="本机助手在线状态。项目配对和可用模型请查看中转站。"
           onClick={() =>
             setActivePopover((prev) => (prev === 'members' ? 'none' : 'members'))
           }
         >
+          <UsersRound size={16} aria-hidden="true" /><span className="member-online-count">{onlineCount} 在线</span>
           <span className="members-conn-dots">
             {memberConnections.map((item) => {
               const profile = getMemberProfile(item.memberId);
@@ -236,7 +288,7 @@ export function TopBar({
                 <span
                   key={item.memberId}
                   className="member-dot-chip"
-                  title={`${profile.name}：${getMemberConnectionLabel(item.state)}`}
+                  title={`${profile.name}：${item.inferred && item.state === 'unconfigured' ? '状态未知' : getMemberConnectionLabel(item.state)}`}
                 >
                   <i
                     className={`conn-dot is-${item.state}`}
@@ -251,26 +303,32 @@ export function TopBar({
 
         <button
           type="button"
-          className={`source-pill-btn is-hub ${isDisconnected ? 'is-offline' : ''} ${
+          className={`source-pill-btn ${
+            sourceMode === 'demo' ? 'is-demo' : 'is-hub'
+          } ${isDisconnected ? 'is-offline' : ''} ${
             isAuthRequired ? 'is-auth-warn' : ''
           }`}
+          aria-label={`${sourceMode === 'demo' ? '样例模式 · 本地演示数据' : '真实连接 · 本机 Hub'} ${connLabel}`}
           onClick={() => {
             setUrlDraft(hubUrl);
             setActivePopover((prev) => (prev === 'source' ? 'none' : 'source'));
           }}
           aria-expanded={activePopover === 'source'}
-          data-connection-state={health.connectionStatus}
-          title="配置本机 Hub 地址"
+          title={sourceMode==='hub'?'本页与主控制台的连接 · 最近同步 '+(health.lastSyncedAt || '未确认')+'。助手的网页状态请看各自交办。':'切换数据源、故障演练或配置本机 Hub 地址'}
         >
           {isDisconnected ? (
             <WifiOff size={13} aria-hidden="true" />
           ) : isAuthRequired ? (
             <KeyRound size={13} aria-hidden="true" />
+          ) : sourceMode === 'demo' ? (
+            <Sparkles size={13} aria-hidden="true" />
           ) : (
             <Radio size={13} aria-hidden="true" />
           )}
           <span>
-            本机 Hub
+            {sourceMode === 'demo'
+              ? '样例模式 · 本地演示数据'
+              : '主控制台'}
           </span>
           <span className="pill-divider" aria-hidden="true">
             /
@@ -286,10 +344,10 @@ export function TopBar({
           }`}
           onClick={onToggleOverviewDrawer}
           aria-pressed={rightDrawerOpen && rightDrawerTab === 'overview'}
-          title="展开或收起事项详情与项目目标面板"
+          aria-label="事项面板" title="展开或收起事项详情与项目目标面板"
         >
           <PanelRight size={14} aria-hidden="true" />
-          <span>事项面板</span>
+          <span className="segment-word">事项面板</span>
           {capturedCount > 0 && (
             <span className="captured-badge">+{capturedCount}</span>
           )}
@@ -298,15 +356,15 @@ export function TopBar({
         <button
           type="button"
           className={`cmd-seg-btn cmd-seg-inbox ${
-            rightDrawerOpen && rightDrawerTab === 'inbox' ? 'is-active' : ''
+            operatorInboxOpen ? 'is-active' : ''
           }`}
           onClick={onToggleInboxDrawer}
-          aria-pressed={rightDrawerOpen && rightDrawerTab === 'inbox'}
-          title="当前事项的收件箱（我和三位助手）"
+          aria-pressed={operatorInboxOpen}
+          aria-label={`收件箱 ${operatorInboxCount ?? '—'}`} title="我的收件箱 · 调度通知和当前事项回执"
         >
           <Inbox size={14} aria-hidden="true" />
-          <span>收件箱</span>
-          <span className="count-pill">{totalInboxCount ?? '—'}</span>
+          <span className="segment-word">收件箱</span>
+          <span className="count-pill">{operatorInboxCount ?? '—'}</span>
         </button>
       </div>
 
@@ -315,19 +373,19 @@ export function TopBar({
           onRefresh={onRefreshApprovals} onDecide={onDecideWorkbenchApproval} />
       )}
 
-      {/* 弹层 1：我与三位助手的连接情况 */}
       {activePopover === 'members' && (
         <div
           className="arch-popover members-popover"
           role="region"
-          aria-label="我与三助手的连接情况"
+          aria-label="助手连接"
           data-testid="member-connections-popover"
         >
           <div className="popover-heading-row">
             <div>
-              <span className="popover-title">我与三助手的连接情况</span>
+              <span className="popover-title">助手连接</span>
               <p className="popover-hint">
-                在线/工作中 {onlineCount} / {memberConnections.length}
+                本机在线/工作中 {onlineCount} / {memberConnections.length}
+                {sourceMode === 'demo' ? ' · 当前为本地样例模式' : ''}
               </p>
             </div>
             <button
@@ -344,6 +402,9 @@ export function TopBar({
             </button>
           </div>
 
+          {onStation && <button type="button" className="ghost-mini-btn" onClick={()=>{
+            setActivePopover('none');onStation();
+          }}><Network size={14}/>核对项目配对、模型与调度</button>}
           <div className="conn-topology-bar">
             <span className="conn-node is-self">你（操作者）</span>
             <ArrowRight size={12} aria-hidden="true" />
@@ -359,16 +420,18 @@ export function TopBar({
               本机 Hub · {connLabel}
             </span>
             <ArrowRight size={12} aria-hidden="true" />
-            <span className="conn-node is-muted">Codex / Antigravity / DeepSeek</span>
+            <span className="conn-node is-muted">助手</span>
           </div>
 
           <ul className="member-conn-list" role="list">
             {memberConnections.map((item) => {
               const profile = getMemberProfile(item.memberId);
+              const pairing = isWorkBuddyMember(item.memberId) ? { member: item.memberId, api: bridgePairingApis[item.memberId] } : null;
               return (
                 <li
                   key={item.memberId}
                   className={`member-conn-row state-${item.state}`}
+                  tabIndex={pairing ? -1 : undefined}
                   data-member-connection={item.memberId}
                   data-connection-state={item.state}
                 >
@@ -378,13 +441,14 @@ export function TopBar({
                     </span>
                     <div className="member-conn-identity">
                       <strong>{profile.name}</strong>
+                      <span>{profile.engineLabel}</span>
                     </div>
                     <span className={`conn-state-badge is-${item.state}`}>
                       <i
                         className={`conn-dot is-${item.state}`}
                         aria-hidden="true"
                       />
-                      <span>{getMemberConnectionLabel(item.state)}</span>
+                      <span>{item.inferred && item.state === 'unconfigured' ? '状态未知' : getMemberConnectionLabel(item.state)}</span>
                     </span>
                   </div>
                   <div className="member-conn-meta">
@@ -395,7 +459,12 @@ export function TopBar({
                       </span>
                     )}
                   </div>
-                  <p className="member-conn-detail">{item.detail}</p>
+                  {item.detail && <p className="member-conn-detail">{item.detail}</p>}
+                  {item.memberId === 'gemini' && geminiAccountsApi && (
+                    <GeminiAccountsPanel api={geminiAccountsApi} onChanged={onRefresh} />
+                  )}
+                  {project && pairing?.api && <WorkBuddyPairingPanel key={project.projectId} projectId={project.projectId}
+                    member={pairing.member} api={pairing.api} compact />}
                 </li>
               );
             })}
@@ -408,7 +477,7 @@ export function TopBar({
         <div
           className="arch-popover"
           role="region"
-          aria-label="Hub 连接设置"
+          aria-label="数据源与演练设置"
         >
           <div className="popover-section">
             <div className="popover-heading-row">
@@ -426,7 +495,52 @@ export function TopBar({
                 <span>刷新</span>
               </button>
             </div>
+            <div className="segmented-control">
+              <button
+                type="button"
+                className={sourceMode === 'demo' ? 'is-selected' : ''}
+                onClick={() => {
+                  onSwitchSource('demo');
+                  setActivePopover('none');
+                }}
+              >
+                样例模式（本地演示）
+              </button>
+              <button
+                type="button"
+                className={sourceMode === 'hub' ? 'is-selected' : ''}
+                onClick={() => {
+                  onSwitchSource('hub', urlDraft);
+                  setActivePopover('none');
+                }}
+              >
+                真实本机 Hub
+              </button>
+            </div>
           </div>
+
+          {sourceMode === 'demo' && (
+            <div className="popover-section popover-demo-tools">
+              <span className="popover-title">故障与载入演练</span>
+              <label className="demo-toggle">
+                <input
+                  type="checkbox"
+                  checked={demoDelayMs > 0}
+                  onChange={(e) => onChangeDelayMs(e.target.checked ? 600 : 0)}
+                />
+                <span>模拟慢速载入 (600ms)</span>
+              </label>
+              <label className="demo-toggle demo-toggle-warn">
+                <input
+                  type="checkbox"
+                  checked={demoDisconnected}
+                  onChange={(e) => onChangeDisconnected(e.target.checked)}
+                />
+                <WifiOff size={13} aria-hidden="true" />
+                <span>模拟 Hub 断线</span>
+              </label>
+            </div>
+          )}
 
           <div className="popover-section">
             <label htmlFor="hub-url-input" className="popover-title">
@@ -444,7 +558,7 @@ export function TopBar({
                 type="button"
                 className="ink-button"
                 onClick={() => {
-                  onSwitchSource(urlDraft);
+                  onSwitchSource('hub', urlDraft);
                   setActivePopover('none');
                 }}
               >
@@ -456,6 +570,8 @@ export function TopBar({
               {health.hubVersion ? ` · Hub ${health.hubVersion}` : ''}
               {health.lastSyncedAt ? ` · 同步 ${health.lastSyncedAt}` : ''}
             </p>
+            {!desktopBridge && sourceMode === 'hub' && window.location.hostname === '127.0.0.1' &&
+              <a className="service-link" href="/service.html" target="_blank" rel="noopener noreferrer">查看服务版本与在办任务 ↗</a>}
           </div>
 
           {desktopBridge && (

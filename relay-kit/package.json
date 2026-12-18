@@ -1,0 +1,9 @@
+{
+  "name": "our-future-relay-kit",
+  "version": "3.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "js-tiktoken": "1.0.21"
+  }
+}

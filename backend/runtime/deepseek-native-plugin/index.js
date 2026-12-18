@@ -92,7 +92,7 @@ export function createNativeLinkServer(registry, {
       return ok({ capabilities: {
         workspaces: { create: ready, attachSession: ready, renameAttachedSession: ready && !!renameSession },
         directories: { grant: grants !== null },
-        ...(desktopTurns && { turns: { dispatch: ready, hubOrigin, taskPermissions: true, workspaceToolsVersion: 1 } }),
+        ...(desktopTurns && { turns: { dispatch: ready, hubOrigin, taskPermissions: true, workspaceToolsVersion: 2 } }),
       } });
     }
     if (req.method === 'GET' && req.url === `${prefix}/workspaces`) {

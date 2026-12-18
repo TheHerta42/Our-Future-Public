@@ -92,4 +92,3 @@ export async function pickDirectoryViaBrowser(): Promise<DirectoryPickResult> {
     input.click();
   });
 }
-

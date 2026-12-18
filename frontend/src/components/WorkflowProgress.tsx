@@ -1,10 +1,13 @@
 import type { ReactNode } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { getMemberProfile, WORKFLOW_STAGES } from '../constants/members';
+import { getMemberProfile, isWorkBuddyMember, WORKFLOW_STAGES } from '../constants/members';
+import { SESSION_POLICIES, sessionGroupsFor } from '../lib/workflowSessions';
+import { modelIdLabel } from '../lib/modelId';
 import type { TaskSummary, WorkflowInfo } from '../types/hub';
 import { workflowHandoffLabel } from './WorkflowControls';
 import './WorkflowProgress.css';
 
+import { effortNames } from './ReasoningSelect';
 const sentenceBreak = /[。！？!?]+[”’」』）)]*|\.(?=\s|$)|[\r\n\u2028\u2029]/u;
 
 function firstSentence(message: string) {
@@ -17,7 +20,7 @@ function progressStatus(task: TaskSummary, workflow: WorkflowInfo | undefined) {
   if (!workflow) return '进度待同步';
   if (workflow.status === 'completed') return '已完成';
   if (workflow.status === 'cancelled') return '已取消';
-  if (workflow.status === 'needs_review') return '等待操作者确认';
+  if (workflow.status === 'needs_review') return '等用户拍板';
   if (workflow.status === 'held' || workflow.status === 'stopping') return '';
   if (workflow.status === 'interrupted') return '等待补充';
   if (task.status === 'pausing') return '正在暂停';
@@ -41,6 +44,7 @@ export function WorkflowProgress({ task, workflow, controls, actions }: {
   const currentIndex = WORKFLOW_STAGES.findIndex(stage => stage.id === currentStep);
   const status = progressStatus(task, info);
   const latest = info?.recentChatter?.at(-1);
+  const groups = info?.sessionPolicy === 'custom' ? sessionGroupsFor(info.roles, info.sessionGroups) : {};
   const handoff = info && controls ? workflowHandoffLabel(info) : '';
 
   return (
@@ -69,16 +73,32 @@ export function WorkflowProgress({ task, workflow, controls, actions }: {
           </span>
           {handoff && <span className="workflow-handoff-label" role={info?.pendingAdjustment || info?.status === 'held' ? 'status' : undefined}>{handoff}</span>}
         </summary>
-        {info ? (
+        {info ? <>
+          <p className="workflow-session-summary">
+            会话策略 · {SESSION_POLICIES[info.sessionPolicy ?? 'shared'].name}
+            {Object.values(info.roles).some(isWorkBuddyMember) && ' · WorkBuddy 的会话由桌面端管理'}
+          </p>
           <dl className="workflow-role-list">
-            {WORKFLOW_STAGES.map(stage => (
-              <div key={stage.id}>
-                <dt>{stage.label} · {getMemberProfile(info.roles[stage.id]).name}</dt>
-                <dd>{stage.duty}</dd>
-              </div>
-            ))}
+            {WORKFLOW_STAGES.map(stage => {
+              const member = info.roles[stage.id];
+              const anchor = WORKFLOW_STAGES.find(s => s.id === groups[stage.id]);
+              const model = info.stageModels?.[stage.id];
+              const effort = info.stageEfforts?.[stage.id];
+              const overrides = [
+                anchor && '与' + anchor.label + '同组',
+                model && (model === 'default' ? '客户端默认' : modelIdLabel(model)),
+                effort && '思考强度' + effortNames[effort],
+              ].filter(Boolean);
+              return (
+                <div key={stage.id}>
+                  <dt>{stage.label} · {getMemberProfile(member).name}</dt>
+                  <dd>{stage.duty}</dd>
+                  {overrides.length > 0 && <dd className="workflow-role-options">{overrides.join(' · ')}</dd>}
+                </div>
+              );
+            })}
           </dl>
-        ) : <p className="workflow-roles-pending">尚未取得本轮的岗位分工。</p>}
+        </> : <p className="workflow-roles-pending">尚未取得本轮的岗位分工。</p>}
         {latest && (
           <p className="workflow-progress-summary">
             {latest.outcome === 'return' && <small>退回意见</small>}

@@ -1,0 +1,65 @@
+.wb-dialog .file-assignment {
+  display: grid;
+  min-width: 0;
+  gap: 17px;
+  font-size: 14px;
+  color: #222a46;
+}
+.wb-dialog .file-assignment :is(input,select,textarea,button) { font: inherit; margin:0; min-width:0; }
+.wb-dialog .file-assignment :is(input,select,textarea) {
+  border:1px solid #dce1ed; border-radius:10px; padding:8px 11px; background:white; color:inherit; line-height:1.55;
+}
+.wb-dialog .file-assignment :is(input,textarea) { width:100%; box-sizing:border-box; }
+.wb-dialog .file-assignment textarea { resize:vertical; min-height:86px; max-height:27dvh; }
+.wb-dialog .file-assignment button, .chat-attach-strip button {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  background:white;color:#465173;border:1px solid #dde2ee;border-radius:9px;
+  padding:8px 12px;font-size:13px;font-weight:550;cursor:pointer;white-space:nowrap;
+}
+.wb-dialog .file-assignment button:hover:not(:disabled), .chat-attach-strip button:hover:not(:disabled) {background:#f2f3ff;color:#4749b6;}
+.wb-dialog .file-assignment button:disabled {opacity:.55;cursor:not-allowed;}
+.file-assignment :is(.attach-account,.attach-files header,footer,.attach-input,li,.attach-notice) {
+  display:flex;align-items:center;gap:10px; min-width:0;
+}
+.file-assignment :is(.attach-account,.attach-files header) { justify-content:space-between; flex-wrap:wrap; }
+.wb-dialog .file-assignment .attach-account select {width:auto;max-width:100%;min-width:min(165px,100%);}
+.file-assignment .attach-account {background:#f6f7fc;padding:12px 14px;border-radius:13px;}
+.file-assignment small,.file-assignment .attach-root {font-size:12px;color:#65708d;font-weight:450;}
+.file-assignment :is(.attach-account,.attach-notice) small {display:block;margin-top:2px;}
+.file-assignment .attach-files, .file-assignment .attach-instruction {display:grid;gap:8px;min-width:0;}
+.file-assignment .attach-files strong small {margin-left:6px;}
+.wb-dialog .file-assignment .attach-choose {color:#4b4ec0;background:#f1f2ff;border-color:#e2e4ff;}
+.file-assignment .attach-root {margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.file-assignment .attach-input input {flex:1;}
+.file-assignment .attach-input button {width:39px;height:39px;flex:none;}
+.file-assignment .attach-files ul {margin:0;padding:0;list-style:none;max-height:182px;overflow:auto;}
+.file-assignment .attach-files li { padding:7px 4px; border-bottom:1px solid #eff1f7; }
+.file-assignment .attach-files li>svg { color:#777e9e; flex:none;}
+.file-assignment .attach-files li>span {flex:1;font-size:13px;overflow-wrap:anywhere;}
+.wb-dialog .file-assignment .attach-permission {padding:4px 9px; font-size:12px;color:#137361;background:#ebfaf7;border-color:#c5ede5;}
+.wb-dialog .file-assignment [data-write=true] .attach-permission {background:#fff4df;color:#99580a;border-color:#ffdba1;}
+.wb-dialog .file-assignment .attach-remove {border:0; color:#68708c;padding:6px;}
+.file-assignment .attach-notice { color:#2c625f;background:#edf8f6;align-items:flex-start;padding:11px 12px;border-radius:10px;font-size:13px;}
+.file-assignment .attach-notice>svg {flex:none;margin-top:2px;}
+.file-assignment .attach-notice[data-write=true] {color:#8b4d16;background:#fff4e3;}
+.file-assignment .attach-notice small {color:inherit;}
+.file-assignment footer {justify-content:flex-end; padding-top:12px; border-top:1px solid #eaedf5;position:sticky;bottom:-21px;background:white;z-index:2;padding-bottom:15px;margin-bottom:-15px;}
+.wb-dialog .file-assignment .attach-submit {background:#5358cc;color:white;border-color:#5358cc;}
+.wb-dialog .file-assignment .attach-submit:hover:not(:disabled) {background:#464aaa;color:white;}
+.file-assignment .attach-history {font-size:13px;}
+.file-assignment .attach-history summary {color:#5158b0;cursor:pointer;}
+.attach-history summary svg {vertical-align:middle;}
+.file-assignment .attach-history details {margin:8px 0;padding:10px 12px;background:#f6f7fc;border-radius:9px;}
+@media (max-height:760px) {
+  .wb-dialog .file-assignment {gap:12px;}
+  .wb-dialog .file-assignment textarea {min-height:70px;height:80px;}
+  .file-assignment .attach-account,.file-assignment .attach-notice {padding:8px 12px;}
+  .file-assignment .attach-files ul {max-height:126px;}
+}
+.file-assignment p {margin:0;white-space:pre-wrap;overflow-wrap:anywhere;}
+.file-assignment [role=alert] {color:#a43147;}
+.file-assignment [role=status] {color:#187564;}
+.chat-attach-strip {display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;font-size:12px;color:#68728a;}
+.chat-attach-strip button {color:#4353aa;background:#f5f6ff;padding:5px 8px;max-width:100%;}
+.chat-attach-strip button span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:24ch;}
+.chat-attach-strip [aria-label="移除全部附件"] {border:none;padding:4px;}

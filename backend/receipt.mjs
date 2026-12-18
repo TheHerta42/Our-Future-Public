@@ -5,8 +5,8 @@ export function handoffMessage(summary, step, outcome, transition) {
   if (supplied.length >= 2 && !/^(?:ok|收到|已收到|好的|好嘞)[。.!！\s]*$/i.test(supplied)
       && !/^(codex|antigravity|deepseek) submitted a receipt\.$/.test(supplied)) return supplied;
   const label = stageLabel(step) ?? '交办';
-  if (outcome === 'return' && transition?.status === 'needs_review') return `本轮${label}已多次退回，请决定如何继续。`;
-  if (outcome === 'decision') return `本轮${label}需要进一步确认，请查看回执里的问题。`;
+  if (outcome === 'return' && transition?.status === 'needs_review') return `本轮${label}已多次退回，需要用户决定如何继续。`;
+  if (outcome === 'decision') return `本轮${label}需要用户拍板，请查看回执里的问题。`;
   if (outcome === 'return') return `本轮${label}已退回修改，具体原因请看回执。`;
   if (outcome === 'no_objections') return '本轮评议没有异议。';
   return `本轮${label}已提交回执。`;

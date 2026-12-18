@@ -4,13 +4,15 @@ import {
   closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readSync,
   realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { opendir } from 'node:fs/promises';
+import { mkdtemp, opendir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { HubError } from './store.mjs';
 import { directoryKey } from './runtime/deepseek-native-plugin/directory-grants.js';
 import { codexClientEnvironment, codexHomeEnvironment } from './runtime/codex-project.mjs';
 import { windowsSandboxArgs } from './windows-workspace-sandbox.mjs';
+import { withSandboxStart } from './windows-sandbox-start.mjs';
 
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_PATCH_BYTES = 2 * 1024 * 1024;
@@ -20,6 +22,14 @@ const MAX_SCAN_ENTRIES = 3000;
 const TEST_TIMEOUT_MS = 45_000;
 const TEST_MAX_OUTPUT_BYTES = 64 * 1024;
 const runExecutable = promisify(execFile);
+// Only this fixed native bootstrap can write the isolated scratch signal.
+// The test subprocess keeps its original read-only Node permission set.
+const TEST_SANDBOX_BOOTSTRAP = `
+const [signalFile, ...testArgs] = process.argv.slice(1);
+require('node:fs').writeFileSync(signalFile, '', {flag:'wx'});
+const child = require('node:child_process').spawnSync(process.execPath, testArgs, {stdio:'inherit', windowsHide:true});
+process.exit(child.status ?? 1);
+`;
 const NODE_TEST_ENTRYPOINT = `
 const { run } = require('node:test');
 const { spec } = require('node:test/reporters');
@@ -35,7 +45,7 @@ report.pipe(process.stdout);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const TEST_DIRECTORIES = ['backend', 'frontend', 'src', 'test', 'tests'];
-const IGNORED_DIRECTORIES = new Set(['node_modules', 'dist', 'build', 'coverage', 'releases']);
+const SKIP_TEST_DIRECTORIES = new Set(['dist', 'build', 'coverage', 'releases']);
 const FILE_DENIED = /^\.|[\u0000-\u001f<>:"|?*]|[. ]$|^(?:CON(?:IN\$|OUT\$)?|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i;
 const SENSITIVE_FILE = /(?:^|\.)(?:sqlite(?:3)?|db)(?:$|[.-])|\.(?:pfx|p12|pem|key|kdbx)$|^(?:id_ed25519|id_rsa|credentials\.json)$/i;
 const TEST_FILE = /(?:^test\.(?:mjs|cjs|js)$|\.test\.(?:mjs|cjs|js)$|^test-[^.]+\.mjs$)/i;
@@ -54,8 +64,7 @@ function checkedRoot(directory) {
 }
 
 function safePart(part) {
-  return part.length > 0 && !FILE_DENIED.test(part) && !SENSITIVE_FILE.test(part) &&
-    !IGNORED_DIRECTORIES.has(part.toLowerCase());
+  return part.length > 0 && !FILE_DENIED.test(part) && !SENSITIVE_FILE.test(part) && part.toLowerCase() !== 'node_modules';
 }
 
 function partsFor(path) {
@@ -297,7 +306,7 @@ export class ProjectOperations {
         if (directoryKey(realpathSync.native(directory)) !== directoryKey(directory)) return;
         for await (const entry of await opendir(directory)) {
           if (++entries > MAX_SCAN_ENTRIES || candidates.length >= MAX_TESTS) break;
-          if (!safePart(entry.name)) continue;
+          if (!safePart(entry.name) || (entry.isDirectory() && SKIP_TEST_DIRECTORIES.has(entry.name.toLowerCase()))) continue;
           const pathParts = [...parts, entry.name];
           if (entry.isDirectory() && (parts.length ? depth > 0 : TEST_DIRECTORIES.includes(entry.name.toLowerCase()))) {
             await scan(pathParts, depth - 1);
@@ -351,23 +360,38 @@ export function createWindowsProjectTestLauncher(executable, { execute = runExec
     const marker = `our-future-test:${randomUUID()}`;
     const sandboxCwd = dirname(process.execPath);
     const profile = `our-future-test-${randomUUID()}`;
-    const grants = [[':root', 'read'], ...protectedPaths.map(path => [path, 'deny'])];
-    const args = windowsSandboxArgs(profile, grants, [process.execPath,
-      '--permission', `--allow-fs-read=${cwd}`,
-      '--eval', NODE_TEST_ENTRYPOINT, '--', cwd, file, marker,
-    ]);
     checkAuthorization(authorize);
+    // If the workspace already contains the temp area, keep its native grant read-only.
+    const scratch = within(cwd, tmpdir()) ? null : await mkdtemp(join(tmpdir(), 'our-future-test-start-'));
+    const startedFile = scratch && join(scratch, 'started');
     let result;
     let exitCode = 0;
     let interrupted = false;
     try {
-      result = await execute(executable, args, { cwd: sandboxCwd, env, signal, maxBuffer: TEST_MAX_OUTPUT_BYTES,
-        timeout: timeoutMs, windowsHide: true, shell: false });
-    } catch (error) {
-      signal?.throwIfAborted();
-      result = error;
-      exitCode = Number.isInteger(error.code) ? error.code : null;
-      interrupted = error.killed === true || error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+      const grants = [[':root', 'read'], ...protectedPaths.map(path => [path, 'deny'])];
+      const bootstrap = [];
+      if (scratch) {
+        grants.push([scratch, 'write']);
+        bootstrap.push('--eval', TEST_SANDBOX_BOOTSTRAP, '--', startedFile);
+      }
+      const args = windowsSandboxArgs(profile, grants, [process.execPath, ...bootstrap,
+        '--permission', `--allow-fs-read=${cwd}`,
+        '--eval', NODE_TEST_ENTRYPOINT, '--', cwd, file, marker,
+      ]);
+      await withSandboxStart(env.CODEX_HOME, signal, startedFile, async () => {
+        checkAuthorization(authorize);
+        try {
+          result = await execute(executable, args, { cwd: sandboxCwd, env, signal, maxBuffer: TEST_MAX_OUTPUT_BYTES,
+            timeout: timeoutMs, windowsHide: true, shell: false });
+        } catch (error) {
+          signal?.throwIfAborted();
+          result = error;
+          exitCode = Number.isInteger(error.code) ? error.code : null;
+          interrupted = error.killed === true || error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+        }
+      });
+    } finally {
+      if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
     const lines = String(result.stdout ?? '').split(/\r?\n/);
     const markerIndex = lines.indexOf(marker);

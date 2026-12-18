@@ -135,7 +135,7 @@ test('Gemini receives only public chat contents in a private workspace with the 
       return { async chat({ workDir, prompt }) {
         workspace = workDir;
         const definition = await readFile(join(workDir, '.agents', 'agents', 'our-future-chat.md'), 'utf8');
-        assert.match(definition, /只输出聊天正文/);
+        assert.match(definition, /本轮由 Antigravity 处理/);
         assert.doesNotMatch(definition, /finish|领单|recentChatter/);
         assert.ok((await stat(join(workDir, '.git'))).isDirectory());
         assert.match(definition, /tools: \[\]/);
@@ -171,7 +171,7 @@ readline.createInterface({input:process.stdin}).on('line',line => {
   fs.appendFileSync('traffic', line + '\\n');
   if (msg.method === 'initialize') return send({id:msg.id,result:{protocolVersion:1}});
   if (msg.method === 'session/new') {
-    if(mode==='signed-out') return send({id:msg.id,error:{code:-32000,message:'Authentication required'}});
+    if(mode==='signed-out') return send({id:msg.id,error:{code:-32000,message:'Authentication required: private@example.test'}});
     return send({id:msg.id,result:{sessionId:'s'}});
   }
   if (msg.method !== 'session/prompt') return;

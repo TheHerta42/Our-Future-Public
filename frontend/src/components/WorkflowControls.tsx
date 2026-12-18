@@ -197,6 +197,9 @@ export function WorkflowControlBar({ task, workflow, onControl, onRefresh, onAdj
           )}
           {actions}
         </div>
+      {isHeld && workflow.heldDesktopMember && <p role="status">
+        本棒回执已保存，下一棒等待 {getMemberProfile(workflow.heldDesktopMember).name}。恢复配对后可放行。
+      </p>}
       {(pending || task.status === 'needs_check') && workflow.lastCheckpoint && (
         <details className="workflow-requirement-list">
           <summary>最近保存的进度</summary>

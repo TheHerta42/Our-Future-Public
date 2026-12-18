@@ -1,0 +1,82 @@
+.staff-library {
+  --staff-muted:#606b85; --staff-ink:#252e49; --staff-brand:#5052bb; --staff-wash:#f4f5ff;
+  display:grid; grid-template-columns:minmax(0,1fr); gap:14px; color:var(--staff-ink);
+}
+.staff-library :is(b,strong) { font-weight:650; }
+.staff-library p { margin:3px 0; font-size:13px; color:var(--staff-muted); line-height:1.65; }
+.staff-library small { color:var(--staff-muted); font-size:12px; }
+.staff-library button,.staff-open {
+  display:inline-flex; align-items:center; justify-content:center; gap:5px;
+  background:transparent; color:var(--staff-brand,#5052bb); padding:5px 7px; border:0;
+  border-radius:8px; font-size:13px; font-weight:550; line-height:1.5; cursor:pointer;
+}
+.staff-library button:not(.ink-button):hover:enabled,.staff-open:hover { background:var(--staff-wash,#f5f6ff); color:#4145aa; }
+.staff-library button.ink-button { color:white; background:var(--staff-brand); }
+.staff-library button.ink-button:enabled:hover { background:#4043a2; }
+.staff-library button:disabled { opacity:.53; cursor:default; }
+.staff-auto,.staff-current,.staff-row,.staff-head,.staff-roles>div:first-child,
+.staff-note,.staff-ok,.staff-warning,.staff-foot,.staff-open { display:flex; align-items:center; gap:9px; min-width:0; }
+.staff-auto,.staff-current { padding:14px 16px; background:var(--staff-wash); border-radius:13px; gap:13px; }
+.staff-auto>span { background:#e4e6ff; display:grid; place-items:center; color:var(--staff-brand); width:38px; height:38px; border-radius:12px; }
+.staff-auto div,.staff-current div,.staff-row b,.staff-row strong,.staff-head strong,.staff-note span,.staff-warning span { flex:1; min-width:0; }
+.staff-auto p,.staff-current p { margin:2px 0 0; }
+.staff-current { background:#f1f9f7; }
+.staff-current small { color:#176958; margin-right:8px; }
+.staff-library .staff-head { margin-top:3px; }
+.wb-dialog .wb-dialog-body .staff-head input[type="search"] { width:min(42%,210px); padding:6px 10px; }
+.staff-head strong { font-size:15px; }
+.staff-cards { display:grid; gap:10px; }
+.staff-card { padding:12px 14px; border:1px solid var(--wb-line); border-radius:12px; }
+.staff-row svg,.staff-examples svg { color:var(--staff-brand); flex:none; }
+.staff-row button { padding:4px 6px; }
+.staff-card details { margin-top:4px; color:var(--staff-muted); font-size:13px; }
+.staff-card summary { cursor:pointer; padding:4px 0; }
+.staff-card summary small { margin-left:6px; }
+.staff-card details>div { padding-top:9px; color:var(--staff-ink); }
+.staff-card p { white-space:pre-wrap; }
+.staff-examples { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.staff-examples button { background:#f7f8fc; gap:10px; padding:13px; text-align:left; color:inherit; border-radius:11px; }
+.staff-examples button span { display:grid; gap:3px; flex:1; }
+.staff-editor fieldset,.staff-entry,.staff-name,.staff-editor label { margin:0; padding:0; border:none; display:grid; gap:14px; min-width:0; }
+.staff-editor label { gap:6px; font-weight:550; font-size:13px; align-content:start; }
+.staff-editor :is(textarea,select,input) { font:inherit; font-weight:400; line-height:1.5; }
+.staff-editor textarea { resize:vertical; min-height:90px; max-height:222px; }
+.staff-name { grid-template-columns:minmax(0,1fr) 150px; align-items:end; }
+.staff-workspace { display:grid; grid-template-columns:minmax(155px,.86fr) minmax(0,2fr); gap:20px; border-block:1px solid var(--wb-line); padding-block:15px; }
+.staff-roles { padding:10px 8px; background:#f6f7fb; border-radius:13px; min-width:0; }
+.staff-roles>div:first-child { justify-content:space-between; font-size:13px; padding:1px 6px 10px; }
+.staff-index { display:grid; gap:4px; max-height:min(305px,33vh); overflow:auto; overscroll-behavior:contain; }
+.staff-index button { justify-content:flex-start; gap:8px; text-align:left; color:inherit; padding:8px; border:1px solid transparent; min-width:0; }
+.staff-index button i { display:grid; place-items:center; width:23px; height:23px; background:#e8eaf3; font-style:normal; font-size:12px; border-radius:8px; flex:none; }
+.staff-index button span { flex:1; display:grid; min-width:0; }
+.staff-index button b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.staff-index button svg { flex:none; color:#8c95b2; }
+.staff-index button[aria-pressed=true] { color:#4346a7; border-color:#d3d5f1; background:white; box-shadow:0 1px 4px #30336609; }
+.staff-index button[aria-pressed=true] i { color:white; background:var(--staff-brand); }
+.staff-library .staff-add { width:100%; margin-top:9px; border:1px dashed #c7cbe2; }
+.staff-entry { gap:10px; align-content:start; }
+.staff-entry .staff-row { gap:3px; }
+.staff-note { font-size:12px; color:var(--staff-muted); flex-wrap:wrap; }
+.staff-note button { padding-block:0; }
+.staff-warning,.staff-warn { margin-top:8px; border-radius:9px; padding:10px; background:#fff6e7; font-size:13px; color:#90501d; }
+.staff-ok { color:#127059; }
+.staff-foot { position:sticky; bottom:-21px; background:white; margin:0 0 -20px; padding:12px 0 17px; border-top:1px solid var(--wb-line); flex-wrap:wrap; justify-content:flex-end; }
+.staff-foot button:first-child { margin-right:auto; }
+.staff-open { padding:11px 13px; text-align:left; color:#474baa; background:#f5f6fd; border:1px solid #e6e7f6; gap:10px; }
+.staff-open span { flex:1; }
+.staff-open small { color:#666e89; font-weight:400; }
+@media(max-width:620px) {
+  .staff-workspace { grid-template-columns:minmax(0,1fr); gap:10px; }
+  .staff-roles { display:flex; align-items:center; gap:6px; }
+  .staff-roles>div:first-child,.staff-index button svg,.staff-auto>span,.staff-open small { display:none; }
+  .staff-index { display:flex; flex:1; max-height:none; }
+  .staff-index button { min-width:112px; max-width:152px; flex:none; }
+  .staff-library .staff-add { width:auto; flex:none; margin-top:0; }
+  .staff-examples { grid-template-columns:1fr; }
+  .staff-name { grid-template-columns:minmax(0,1fr) minmax(112px,36%); gap:8px; }
+  .staff-auto,.staff-current { padding:11px; gap:8px; }
+  .staff-row,.staff-foot,.staff-head { gap:5px; }
+  .staff-row button { padding-inline:3px; }
+  .wb-dialog .staff-library .staff-foot button { padding:7px 8px; }
+  .staff-library .staff-note span { flex-basis:100%; }
+}

@@ -11,6 +11,7 @@ import type {
   TimelineEventStatus,
   WorkflowRoles,
   WorkflowStageId,
+  WorkBuddyMember,
 } from '../types/hub';
 
 export const WORKFLOW_STAGES: {
@@ -42,29 +43,45 @@ export interface MemberProfile {
   name: string;
   engineLabel: string;
   shortTag: string;
+  roleHint: string;
   accentClass: string;
 }
 
 export const MEMBER_PROFILES: Record<MemberId, MemberProfile> = {
+  gemini: {
+    id: 'gemini', name: 'Gemini', engineLabel: 'Gemini Tasks', shortTag: 'G',
+    roleHint: '云端调研 / 项目协作', accentClass: 'member-gemini',
+  },
+  workbuddy: {
+    id: 'workbuddy', name: 'WorkBuddy（国内版）', engineLabel: 'WorkBuddy',
+    shortTag: '内', roleHint: '桌面助手', accentClass: 'member-workbuddy',
+  },
+  'workbuddy-intl': {
+    id: 'workbuddy-intl', name: 'WorkBuddy AI（国际版）', engineLabel: 'WorkBuddy AI',
+    shortTag: '国', roleHint: '桌面助手', accentClass: 'member-workbuddy-intl',
+  },
   codex: {
     id: 'codex',
     name: 'Codex',
-    engineLabel: 'Codex',
+    engineLabel: 'CLI / App Server',
     shortTag: 'C',
+    roleHint: '规划 / 后端 / 终审',
     accentClass: 'member-codex',
   },
   antigravity: {
     id: 'antigravity',
     name: 'Antigravity',
-    engineLabel: 'Antigravity',
+    engineLabel: 'ACP',
     shortTag: 'A',
+    roleHint: '前端 / 复核 / 监督',
     accentClass: 'member-antigravity',
   },
   deepseek: {
     id: 'deepseek',
     name: 'DeepSeek',
-    engineLabel: 'DeepSeek',
+    engineLabel: 'DeepSeek Harness',
     shortTag: 'D',
+    roleHint: '执行 / 整理 / 生成',
     accentClass: 'member-deepseek',
   },
   user: {
@@ -72,6 +89,7 @@ export const MEMBER_PROFILES: Record<MemberId, MemberProfile> = {
     name: '你',
     engineLabel: '操作者',
     shortTag: '你',
+    roleHint: '需求提出与决策',
     accentClass: 'member-user',
   },
 };
@@ -80,10 +98,18 @@ export const ALL_ASSISTANTS: AssistantMemberId[] = [
   'codex',
   'antigravity',
   'deepseek',
+  'gemini',
 ];
 
+export const WORKBUDDY_MEMBERS: readonly WorkBuddyMember[] = ['workbuddy', 'workbuddy-intl'];
+export const ASSISTANT_ROSTER: readonly AssistantMemberId[] = [...ALL_ASSISTANTS, ...WORKBUDDY_MEMBERS];
+
+export function isWorkBuddyMember(value: unknown): value is WorkBuddyMember {
+  return value === 'workbuddy' || value === 'workbuddy-intl';
+}
+
 export function isAssistantMemberId(value: unknown): value is AssistantMemberId {
-  return value === 'codex' || value === 'antigravity' || value === 'deepseek';
+  return ASSISTANT_ROSTER.includes(value as AssistantMemberId);
 }
 
 export function isMemberId(value: unknown): value is MemberId {
@@ -109,6 +135,7 @@ export function getMemberProfile(memberId: string | undefined | null): MemberPro
     name: memberId || '未知成员',
     engineLabel: '外部身份',
     shortTag: '?',
+    roleHint: '',
     accentClass: 'member-user',
   };
 }
@@ -119,7 +146,7 @@ export const TASK_MODE_LABEL: Record<TaskMode, string> = {
 };
 
 export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
-  queued: '待核对',
+  queued: '待接手',
   in_progress: '处理中',
   completed: '已完成',
   pausing: '正在请求暂停',
@@ -146,8 +173,23 @@ export const INBOX_KIND_LABEL: Record<InboxKind, string> = {
   notice: '知会',
 };
 
-export function getTaskStatusLabel(status: string): string {
-  return TASK_STATUS_LABEL[status as TaskStatus] ?? status;
+const dispatchSummary: Record<TaskDispatchIssue['state'], string> = {
+  authentication_required: '待登录', failed: '派发失败', waiting_approval: '待你批准',
+  needs_check: '待核对状态', model_blocked: '模型受阻',
+};
+export function getTaskStatusLabel(task: Pick<TaskSummary,'status'|'dispatch'|'teamActivity'|'awaitingTeamReply'|'pendingHandoffDecisions'>): string {
+  const { status, awaitingTeamReply, teamActivity, dispatch:issue } = task;
+  if (status === 'needs_check' && task.pendingHandoffDecisions?.length) return '等你拍板';
+  if (status === 'queued' || status === 'in_progress') {
+    if (issue?.state === 'needs_check' && issue.detail === 'provider_session_busy') return '等会话空闲';
+    if (issue?.state === 'failed' && issue.readiness?.received) {
+      return `${issue.readiness.received}/${issue.readiness.total} 已回执`;
+    }
+    if (issue) return dispatchSummary[issue.state];
+    if (awaitingTeamReply) return '待你确认';
+    if (teamActivity) return teamActivity;
+  }
+  return TASK_STATUS_LABEL[status] ?? status;
 }
 
 export function getTimelineStatusLabel(status: string): string {
@@ -181,7 +223,7 @@ export function canSendGroupMessage(task: TaskSummary | null): boolean {
 
 export function formatMemberDisplay(memberId: MemberId): string {
   const profile = getMemberProfile(memberId);
-  return profile.name;
+  return `${profile.name}（${profile.engineLabel}）`;
 }
 
 export const MEMBER_CONNECTION_LABEL: Record<MemberConnectionState, string> = {
@@ -189,7 +231,7 @@ export const MEMBER_CONNECTION_LABEL: Record<MemberConnectionState, string> = {
   working: '工作中',
   auth_required: '需本机登录',
   disconnected: '未连接',
-  unconfigured: '待上报心跳',
+  unconfigured: '未配置',
 };
 
 export function getMemberConnectionLabel(state: MemberConnectionState): string {

@@ -1,0 +1,72 @@
+.modal-backdrop.record-management-shade {
+  background:#1820425c;
+  backdrop-filter:blur(2px);
+}
+.arch-modal.record-management-dialog {
+  --record-gap:clamp(14px,3vw,24px);
+  width:min(628px,100%);
+  max-height:min(90dvh,860px);
+  border:1px solid #e2e6f4;
+  border-radius:19px;
+  box-shadow:0 24px 82px #161d4930,0 6px 16px #161d4910;
+  line-height:1.5;
+}
+.record-management-dialog .modal-header {
+  color:var(--ink-primary);
+  background:white;
+  border-bottom:1px solid #e4e7f1;
+  padding:16px var(--record-gap);
+}
+.record-management-dialog .modal-title-group {min-width:0;gap:13px}
+.record-management-dialog .modal-title-group>div {min-width:0}
+.record-management-dialog .modal-title-group h3 {font-size:19px}
+.record-management-dialog .modal-subtitle {color:#5a6787;font-size:13px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.record-management-dialog .record-glyph,.record-management-dialog .modal-header .icon-button {
+  display:inline-grid;
+  flex:none;
+  place-items:center;
+  border-radius:11px;
+  width:40px;
+  height:40px;
+  background:#eef0ff;
+  color:#5051b1;
+  border:0;
+}
+.record-management-dialog .modal-header .icon-button {background:transparent;color:#626b8b;width:34px;height:34px}
+.record-management-dialog .modal-header .icon-button:hover {background:#f1f4fd}
+.record-management-dialog .modal-body {
+  min-height:0;
+  padding:18px var(--record-gap) 0;
+  gap:15px;
+  overscroll-behavior:contain;
+  scroll-padding-block:12px 84px;
+}
+.record-management-dialog .modal-body>* {flex:none}
+.record-management-dialog .record-archive {padding-bottom:18px}
+.record-management-dialog .record-edit label {font-size:14px;font-weight:600;gap:6px}
+.record-management-dialog .record-edit :is(input,textarea) {
+  background:#fff;
+  border:1px solid #dce2ee;
+  border-radius:10px;
+  padding:9px 12px;
+  line-height:1.55;
+}
+.record-management-dialog :is(input,textarea,button,summary):focus-visible {outline:3px solid #a5a7ef;outline-offset:2px}
+.record-management-dialog .modal-footer-actions {
+  position:sticky;
+  bottom:0;
+  background:#fff;
+  border-top:1px solid #e4e7f1;
+  padding:14px 0 18px;
+  gap:10px;
+  flex-wrap:wrap;
+}
+.record-management-dialog .modal-footer-actions :is(.ink-button,.subtle-button) {border-radius:10px;min-height:38px;font-size:14px;padding:7px 14px}
+.record-management-dialog .modal-footer-actions .record-danger {color:#a64037;background:#fff6f4;border:1px solid #f0d3cd}
+.record-management-dialog .modal-footer-actions .record-danger:hover:enabled {background:#ffebe7}
+@media(max-height:680px) {
+ .arch-modal.record-management-dialog {max-height:calc(100dvh - 26px)}
+ .record-management-dialog .modal-header {padding-block:10px}
+ .record-management-dialog .modal-body {padding-top:12px;gap:11px}
+ .record-management-dialog .modal-footer-actions {padding-block:10px}
+}

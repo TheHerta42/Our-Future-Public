@@ -65,6 +65,8 @@
   padding: 4px 10px 10px;
   font-size: 12px;
 }
+.workflow-session-summary { margin: 0; padding: 2px 10px; font-size: 12px; color: var(--ink-secondary); }
+.workflow-role-list dd.workflow-role-options { color: var(--codex-ink); overflow-wrap: anywhere; }
 .workflow-role-list dt { font-weight: 650; color: var(--ink-primary); }
 .workflow-role-list dd { margin: 2px 0 0; color: var(--ink-secondary); }
 

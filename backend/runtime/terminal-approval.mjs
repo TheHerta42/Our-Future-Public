@@ -38,7 +38,7 @@ export function createTerminalApproval({ input = stdin, output = stderr } = {}) 
       if (title) output.write(`助手提供的操作说明：${title}\n`)
       if (reason) output.write(`助手提供的原因：${reason}\n`)
       output.write(`本次选项：${option || '仅允许这一次'}\n`)
-      output.write('请核对工具请求与本次交办的内容和授权范围。\n')
+      output.write('核账只需使用 our-future-hub 的领取、读取和回执工具。请核对上面的操作。\n')
       const question = readline.question('允许这一次？[y/N] ', { signal: prompt.signal })
       onPromptShown?.()
       const answer = await question

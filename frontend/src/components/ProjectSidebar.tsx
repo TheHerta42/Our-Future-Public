@@ -9,7 +9,6 @@ import {
 } from 'react';
 import {
   Archive,
-  ArrowLeft,
   ChevronDown,
   ChevronRight,
   FolderKanban,
@@ -28,8 +27,10 @@ import {
 } from 'lucide-react';
 import {
   ALL_ASSISTANTS,
+  WORKBUDDY_MEMBERS,
+  isWorkBuddyMember,
   MEMBER_PROFILES,
-  WORKFLOW_STAGES,
+
   getMemberProfile,
   getTaskModeLabel,
   getTaskOwnerLabel,
@@ -50,20 +51,24 @@ import type {
   ProjectSummary,
   TaskMode,
   TaskSummary,
-  WorkflowRoles,
+  MemberId,
   WorkspaceSummary,
 } from '../types/hub';
 import {
   isDesktopApp,
   openDirectoryInExplorer,
 } from '../utils/desktopBridge';
+import { WorkbenchDialog } from './WorkbenchDialog';
+import { ProjectExclusions,ownerNotice } from './ProjectExclusions';
 import { ProjectConnectionPanel } from './ProjectConnectionPanel';
+import type { WorkBuddyPairingApi, WorkBuddyState } from '../api/workBuddyPairing';
 import {
   createExecutionPermissions, emptyPermissionDraft, supportsManagedTaskPermissions,
   TaskPermissionFields, type ExecutionPermissionsApi, type PermissionDraft,
 } from './TaskExecutionPermissions';
-import { readTaskModels, TaskModelFields, type LoadModelCapabilities } from './TaskModelFields';
+import { readTaskModels, readTaskEfforts, CreationModelFields, type LoadModelCapabilities } from './TaskModelFields';
 import { WorkspaceManager } from './WorkspaceManager';
+import './ProjectFlow.css';
 
 interface ProjectSidebarProps {
   isOpen: boolean;
@@ -72,6 +77,8 @@ interface ProjectSidebarProps {
   isModalBlockingEscape?: boolean;
   onClose: () => void;
   projects: ProjectSummary[];
+  memberConnections?:import('../types/hub').MemberConnectionInfo[];
+  supportsExclusions?:boolean;
   projectsLoading: boolean;
   projectsError: string | null;
   selectedProjectId: string | null;
@@ -86,6 +93,9 @@ interface ProjectSidebarProps {
   canEditProjectTags: boolean;
   onCreateProject: (request: CreateProjectRequest) => Promise<ProjectSummary>;
   onCreateTask: (request: CreateTaskRequest) => Promise<TaskSummary>;
+  onCreateAddressedTask?: (request: CreateTaskRequest) => Promise<TaskSummary>;
+  onCreatedForTeam?: (task: TaskSummary) => void;
+  onCreatedForWorkflow?: (task: TaskSummary) => void;
   getProjectModelCapabilities?: LoadModelCapabilities;
   executionPermissionsApi?: ExecutionPermissionsApi;
   onUpdateProjectTags: (projectId: string, tags: string[]) => Promise<string[]>;
@@ -99,10 +109,40 @@ interface ProjectSidebarProps {
   onCreateWorkspace?: (request: { name: string; directory: string }) => Promise<WorkspaceSummary>;
   onRenameWorkspace?: (workspaceId: string, name: string) => Promise<WorkspaceSummary>;
   projectConnections: ProjectConnections | null;
+  workBuddyPairing?: WorkBuddyPairingApi;
+  workBuddyIntlPairing?: WorkBuddyPairingApi;
   projectConnectionsError: string | null;
+  connectionJump?: number;
+  createJump?: { kind:'task'|'project' };
   onRefreshProjectConnections: () => void;
   onUpdateProjectConnection: (member?: AssistantMemberId, directory?: string) => Promise<void>;
+  onConnectProjectDirectory?: (directory: string, expected: string | null) => Promise<void>;
   onAuthorizeProjectDirectory: (member: AssistantMemberId, directory: string) => Promise<void>;
+}
+
+function useProjectPairing(api: WorkBuddyPairingApi | undefined, projectId: string | null) {
+  const [snapshot, setSnapshot] = useState<{ api: WorkBuddyPairingApi; projectId: string; state: WorkBuddyState } | null>(null);
+  useEffect(() => {
+    if (!api || !projectId) { setSnapshot(null); return; }
+    let current: AbortController;
+    const refresh = () => {
+      current?.abort();
+      const request = new AbortController();
+      current = request;
+      api.status(projectId, request.signal).then(state => {
+        if (!request.signal.aborted) setSnapshot({ projectId, api, state });
+      }).catch(() => { if (!request.signal.aborted) setSnapshot(null); });
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    window.addEventListener('workbuddy-pairing-changed', refresh);
+    return () => {
+      current.abort();
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('workbuddy-pairing-changed', refresh);
+    };
+  }, [api, projectId]);
+  return snapshot && snapshot.projectId === projectId && snapshot.api === api ? snapshot.state : null;
 }
 
 function slugifyId(input: string, prefix: string): string {
@@ -152,7 +192,7 @@ export function ProjectSidebar({
   onResizeSidebar,
   isModalBlockingEscape = false,
   onClose,
-  projects,
+  projects, memberConnections=[], supportsExclusions,
   projectsLoading,
   projectsError,
   selectedProjectId,
@@ -167,6 +207,9 @@ export function ProjectSidebar({
   canEditProjectTags,
   onCreateProject,
   onCreateTask,
+  onCreatedForTeam,
+  onCreateAddressedTask,
+  onCreatedForWorkflow,
   getProjectModelCapabilities,
   executionPermissionsApi,
   onUpdateProjectTags,
@@ -180,9 +223,14 @@ export function ProjectSidebar({
   onCreateWorkspace,
   onRenameWorkspace,
   projectConnections,
+  workBuddyPairing,
+  workBuddyIntlPairing,
   projectConnectionsError,
+  connectionJump,
+  createJump,
   onRefreshProjectConnections,
   onUpdateProjectConnection,
+  onConnectProjectDirectory,
   onAuthorizeProjectDirectory,
 }: ProjectSidebarProps) {
   // 宽屏下常驻停靠并支持拖拽调宽；窄屏（<= 960px）自动退化为悬浮抽屉
@@ -193,8 +241,14 @@ export function ProjectSidebar({
     return window.matchMedia('(max-width: 960px)').matches;
   });
 
-  // 窄宽度（拖到 < 410px 或窄屏）自动切换两步钻取（项目 <-> 事项）
-  const [compactLevel, setCompactLevel] = useState<'projects' | 'tasks'>('projects');
+  const [chosenLevel, setCompactLevel] = useState<'projects' | 'tasks'>();
+  const compactLevel = chosenLevel ?? (selectedProjectId ? 'tasks' : 'projects');
+  const [showConnections, setShowConnections] = useState(false);
+  useEffect(() => {
+    if (!connectionJump) return;
+    setCompactLevel('tasks');
+    setShowConnections(true);
+  }, [connectionJump]);
   const [isResizing, setIsResizing] = useState(false);
 
   const [projectQuery, setProjectQuery] = useState('');
@@ -216,11 +270,8 @@ export function ProjectSidebar({
   const [pickingDirectory, setPickingDirectory] = useState(false);
   const [newProjectTags, setNewProjectTags] = useState('');
   const [newProjectDesc, setNewProjectDesc] = useState('');
-  const [newProjectMembers, setNewProjectMembers] = useState<AssistantMemberId[]>([
-    'codex',
-    'antigravity',
-    'deepseek',
-  ]);
+  const [excludedDraft,setExcludedDraft]=useState<AssistantMemberId[]>([]);
+  const [connectOnCreate, setConnectOnCreate] = useState(false);
   const [projectFormBusy, setProjectFormBusy] = useState(false);
   const [projectFormError, setProjectFormError] = useState<string | null>(null);
 
@@ -232,16 +283,26 @@ export function ProjectSidebar({
 
   // 新建事项表单
   const [showNewTask, setShowNewTask] = useState(false);
+  useEffect(()=>{
+    if (!createJump) return;
+    const task=createJump.kind==='task';
+    setCompactLevel(task?'tasks':'projects');
+    setShowWorkspaceManager(false);
+    setShowNewTask(task);
+    setShowNewProject(!task);
+  },[createJump]);
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [newTaskGoal, setNewTaskGoal] = useState('');
-  const [newTaskOwner, setNewTaskOwner] = useState<AssistantMemberId>('antigravity');
-  const [newTaskMode, setNewTaskMode] = useState<TaskMode>('daily');
-  const [additionalLaunchMembers, setAdditionalLaunchMembers] = useState<AssistantMemberId[]>(ALL_ASSISTANTS);
+  const [newTaskGeminiSlot, setNewTaskGeminiSlot] = useState<'' | 'edge' | 'chrome'>('');
+  const [newTaskOwner, setNewTaskOwner] = useState<MemberId | null>(null);
+  const [newTaskMode, setNewTaskMode] = useState<TaskMode | 'team'>('daily');
   const [taskFormBusy, setTaskFormBusy] = useState(false);
   const [taskFormError, setTaskFormError] = useState<string | null>(null);
-  const [submittedTasks, setSubmittedTasks] = useState(new Map<string, CreateTaskRequest>());
+  const [submittedTasks, setSubmittedTasks] = useState(new Map<string, {request:CreateTaskRequest; mode:TaskMode | 'team'}>());
   const [permissionDraft, setPermissionDraft] = useState<PermissionDraft>(emptyPermissionDraft);
-  const [workflowRoleChoices, setWorkflowRoleChoices] = useState<Partial<WorkflowRoles>>({});
+  const pairingScope = showNewTask ? selectedProjectId : null;
+  const domesticPairing = useProjectPairing(workBuddyPairing, pairingScope);
+  const internationalPairing = useProjectPairing(workBuddyIntlPairing, pairingScope);
 
   const dragStartRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
@@ -264,7 +325,7 @@ export function ProjectSidebar({
   useEffect(() => {
     if (!isOpen || !isOverlayMode || isModalBlockingEscape) return;
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !document.querySelector('dialog[open]')) {
         event.preventDefault();
         onClose();
       }
@@ -277,9 +338,10 @@ export function ProjectSidebar({
     setShowTagAdder(false);
     setTagDraft('');
     setExplorerFeedback(null);
-    setAdditionalLaunchMembers(ALL_ASSISTANTS);
+    setNewTaskGeminiSlot('');
+    setNewTaskOwner(null);
+    setNewTaskMode('daily');
     setPermissionDraft(emptyPermissionDraft());
-    setWorkflowRoleChoices({});
   }, [selectedProjectId]);
 
   // 汇总全部项目分类标签与计数
@@ -407,56 +469,80 @@ export function ProjectSidebar({
     }
   };
 
-  if (!isOpen) {
-    return null;
-  }
-
   const selectedProject =
     projects.find((p) => p.projectId === selectedProjectId) ?? null;
-  const retryTask = selectedProjectId ? submittedTasks.get(selectedProjectId) : undefined;
-  const projectMembers = selectedProject?.activeMembers.length ? selectedProject.activeMembers : ALL_ASSISTANTS;
-  const taskOwner = projectMembers.includes(newTaskOwner) ? newTaskOwner : projectMembers[0];
-  const runnableMembers = projectConnections?.apps.filter((app) => app.runnable && projectMembers.includes(app.member))
-    .map((app) => app.member) ?? [];
-  const launchMembers = runnableMembers.filter((member) => member === taskOwner || additionalLaunchMembers.includes(member));
-  const visibleTaskMode = retryTask ? (retryTask.workflow ? 'workflow' : 'daily') : newTaskMode;
-  const workflowRoles = Object.fromEntries(WORKFLOW_STAGES.map(({ id, defaultRole }) => {
-    const submittedRole = retryTask?.workflow?.roles?.[id];
-    if (submittedRole) return [id, submittedRole];
-    const choice = id === 'execute' ? permissionDraft.executor : workflowRoleChoices[id];
-    const role = choice && projectMembers.includes(choice) ? choice :
-      projectMembers.includes(defaultRole) ? defaultRole : runnableMembers[0] ?? projectMembers[0];
-    return [id, role];
-  })) as WorkflowRoles;
-  const workflowMembers = [...new Set(Object.values(workflowRoles))];
-  const workflowUnready = projectConnections
-    ? workflowMembers.filter((member) => !runnableMembers.includes(member)) : [];
+  const retryEntry = selectedProjectId ? submittedTasks.get(selectedProjectId) : undefined;
+  const retryTask = retryEntry?.request;
+  const projectMembers: AssistantMemberId[] = (selectedProject?.activeMembers ?? ALL_ASSISTANTS)
+    .filter(member => !isWorkBuddyMember(member));
+  const visibleTaskMode = retryEntry?.mode ?? newTaskMode;
+  const teamMode=visibleTaskMode==='team';
+  const pairings = { workbuddy: domesticPairing, 'workbuddy-intl': internationalPairing };
+  const managedPermissions = permissionDraft.workspaceToolPolicy === 'ask' || permissionDraft.projectWrite ||
+    permissionDraft.testIds.length > 0 || permissionDraft.references.length > 0;
+  const connectionKnown = projectConnections?.projectId === selectedProjectId && !projectConnectionsError;
+  const nativeRunnable = connectionKnown && projectConnections?.manualDispatch ? projectMembers : connectionKnown && projectConnections
+    ? projectConnections.apps.filter(app => app.runnable && projectMembers.includes(app.member)).map(app => app.member)
+    : workspaces === undefined && !projectConnections && !projectConnectionsError ? projectMembers : [];
+  const pairedDesktop = WORKBUDDY_MEMBERS.filter(member => {
+    const pairing = pairings[member];
+    return !selectedProject?.excludedMembers?.includes(member) && pairing?.available && pairing.state === 'paired' && pairing.localVerified !== false;
+  });
+  const ownerOptions = [...nativeRunnable, ...pairedDesktop]
+    .filter(member => !managedPermissions || supportsManagedTaskPermissions(member));
+  const leadOptions = ownerOptions.filter(supportsManagedTaskPermissions);
+  const ownerChoices = teamMode ? leadOptions : ownerOptions;
+  const cloudSlots=selectedProject?.cloudSlots;
+  const currentCloudSlot=retryTask?.geminiSlot || newTaskGeminiSlot || cloudSlots?.active;
+  const heldCloud=currentCloudSlot && cloudSlots?.held.includes(currentCloudSlot);
+  const ownerHint=(id:AssistantMemberId)=>id==='gemini' && heldCloud ? '该账号待核对' :
+    ownerNotice(id,memberConnections,tasks,currentCloudSlot);
+  const preferred=ownerChoices.find(member=>member==='codex' && !ownerHint(member));
+  const taskOwner = newTaskOwner === null ? preferred ?? 'user'
+    : newTaskOwner !== 'user' && ownerChoices.includes(newTaskOwner) ? newTaskOwner : 'user';
+  const ownerLost = newTaskOwner && newTaskOwner !== 'user' && taskOwner === 'user';
+  const creationBlocked = !retryTask && teamMode && taskOwner === 'user';
+  const workflowSlot = retryTask ? retryTask.geminiSlot : newTaskGeminiSlot || undefined;
+  const chooseCloud=ownerOptions.includes('gemini') && <label className="wb-cloud-account"><span>Gemini账号</span>
+    <select name="geminiSlot" value={retryTask ? retryTask.geminiSlot ?? '' : newTaskGeminiSlot}
+      onChange={event => setNewTaskGeminiSlot(event.target.value as '' | 'edge' | 'chrome')}
+      disabled={taskFormBusy || Boolean(retryTask)}>
+      <option value="">跟随工作台{cloudSlots?' · '+(cloudSlots.active==='edge'?'Edge':'Chrome')+(cloudSlots.held.includes(cloudSlots.active)?' 待核对':''):''}</option>
+      <option value="edge">账号一 · Edge{cloudSlots?.held.includes('edge')?' · 待核对':''}</option>
+      <option value="chrome">账号二 · Chrome{cloudSlots?.held.includes('chrome')?' · 待核对':''}</option>
+    </select>
+  </label>;
+  if (!isOpen) return null;
+
   const projectDirectory = projectConnections?.directory ?? selectedProject?.workspaceLabel ?? '';
   const projectWorkspace = workspaces?.find((workspace) =>
     selectedProject?.workspaceId ? workspace.workspaceId === selectedProject.workspaceId : workspace.directory === projectDirectory,
   );
   const selectedWorkspace = workspaces?.find((workspace) => workspace.workspaceId === newProjectWorkspaceId);
-  const isCompactSidebar = isOverlayMode || sidebarWidth < 410;
+  const isCompactSidebar = isOverlayMode || sidebarWidth < 550;
 
-  const toggleMemberSelection = (memberId: AssistantMemberId) => {
-    setNewProjectMembers((prev) => {
-      if (prev.includes(memberId)) {
-        return prev.length > 1 ? prev.filter((m) => m !== memberId) : prev;
-      }
-      return [...prev, memberId];
-    });
+  const chosenDirectory = (selectedWorkspace?.directory ?? newProjectWorkspace).trim();
+  const folderName = (path: string) => path.trim().split(/[\\/]/).filter(Boolean).pop() ?? '';
+  const useDirectory = (path: string, workspaceId = '') => {
+    setNewProjectTitle(title => !title.trim() || title === folderName(chosenDirectory) ? folderName(path) : title);
+    setNewProjectWorkspaceId(workspaceId);
+    setNewProjectWorkspace(path);
+    setWorkspacePickHint(null);
+    setProjectFormError(null);
   };
+  const connectNow = workspaces !== undefined && connectOnCreate;
+  const invalidFolder = workspaces !== undefined && (!chosenDirectory || selectedWorkspace?.available === false);
 
   const handleSubmitProject = async (event: FormEvent) => {
     event.preventDefault();
-    if (projectFormBusy) return;
-    const title = newProjectTitle.trim();
+    if (projectFormBusy || pickingDirectory) return;
+    const title = newProjectTitle.trim() || folderName(chosenDirectory);
     if (!title) {
       setProjectFormError('请填写项目名称。');
       return;
     }
-    if (workspaces !== undefined && !selectedWorkspace?.available) {
-      setProjectFormError('请选择一个可用的工作区。');
+    if (invalidFolder) {
+      setProjectFormError('请选择一个本机项目目录。');
       return;
     }
     const projectId = newProjectId.trim() || slugifyId(title, 'proj');
@@ -467,13 +553,15 @@ export function ProjectSidebar({
       await onCreateProject({
         projectId,
         title,
-        description: newProjectDesc.trim() || `围绕「${title}」开展三助手协作。`,
-        ...(selectedWorkspace
-          ? { workspaceId: selectedWorkspace.workspaceId }
-          : { workspaceLabel: newProjectWorkspace.trim() }),
+        description: newProjectDesc.trim() || `围绕「${title}」开展项目协作。`,
+        ...(selectedWorkspace ? {workspaceId: selectedWorkspace.workspaceId}
+          : workspaces !== undefined ? {projectDirectory: chosenDirectory} : {workspaceLabel: chosenDirectory}),
+        ...(connectNow && {connectDirectory: chosenDirectory}),
+        ...(supportsExclusions && excludedDraft.length?{excludedMembers:excludedDraft}:{}),
         tags: parsedTags.length > 0 ? parsedTags : undefined,
-        members: newProjectMembers,
+        members: [...ALL_ASSISTANTS],
       });
+      setExcludedDraft([]);
       setNewProjectTitle('');
       setNewProjectId('');
       setNewProjectWorkspace('');
@@ -481,6 +569,7 @@ export function ProjectSidebar({
       setWorkspacePickHint(null);
       setNewProjectTags('');
       setNewProjectDesc('');
+      onRefreshWorkspaces?.();
       setShowNewProject(false);
       setCompactLevel('tasks');
     } catch (error) {
@@ -497,7 +586,7 @@ export function ProjectSidebar({
     setPickingDirectory(true);
     setProjectFormError(null);
     try {
-      const picked = await onPickDirectory(newProjectWorkspace);
+      const picked = await onPickDirectory(chosenDirectory);
       if (picked.cancelled) {
         return;
       }
@@ -505,16 +594,11 @@ export function ProjectSidebar({
         (picked.source === 'desktop_app' || picked.source === 'native_hub') &&
         picked.path
       ) {
-        setNewProjectWorkspace(picked.path);
-        setWorkspacePickHint(
-          picked.source === 'desktop_app'
-            ? '已通过桌面端文件管理器填入完整本地路径。'
-            : '已通过本机文件管理器填入完整本地路径。',
-        );
+        useDirectory(picked.path);
         return;
       }
       if (picked.folderName) {
-        setNewProjectWorkspace(picked.folderName);
+        useDirectory(picked.folderName);
         setWorkspacePickHint(
           `已选中文件夹「${picked.folderName}」。浏览器安全限制无法直接读取盘符，请手动补全实际路径。`,
         );
@@ -556,9 +640,8 @@ export function ProjectSidebar({
     }
   };
 
-  const handleSubmitTask = async (form: HTMLFormElement, launch = false) => {
-    if (!selectedProject || taskFormBusy) return;
-    if (!retryTask && launch && (newTaskMode !== 'daily' || launchMembers.length === 0)) return;
+  const handleSubmitTask = async (form: HTMLFormElement) => {
+    if (!selectedProject || taskFormBusy || creationBlocked) return;
     const title = retryTask?.title ?? newTaskTitle.trim();
     const goal = retryTask?.goal ?? newTaskGoal.trim();
     if (!title) {
@@ -568,27 +651,15 @@ export function ProjectSidebar({
     let request = retryTask;
     if (!request) {
       const suffix = globalThis.crypto?.randomUUID?.().slice(0, 8) ?? Math.random().toString(16).slice(2, 10);
-      const memberModels = readTaskModels(form, projectMembers);
+      const memberModels = readTaskModels(form, ownerOptions);
+      const memberEfforts = readTaskEfforts(form, ownerOptions);
+      const geminiSlot = new FormData(form).get('geminiSlot');
       let executionPermissions: CreateTaskRequest['executionPermissions'];
       if (executionPermissionsApi) {
         try {
-          const workflowMode = newTaskMode === 'workflow';
-          const executor = workflowMode ? workflowRoles.execute : launchMembers.length === 1 ? launchMembers[0] : null;
-          executionPermissions = createExecutionPermissions(permissionDraft, projectMembers, executor, !workflowMode);
-          if (executionPermissions?.projectWrite || executionPermissions?.testIds?.length || executionPermissions?.references?.length) {
-            if (workflowMode) {
-              const incompatibleRoles = WORKFLOW_STAGES.filter(({ id }) => !supportsManagedTaskPermissions(workflowRoles[id]));
-              if (incompatibleRoles.length) {
-                throw new Error(`Antigravity当前通道无法运行带执行权限的事项。请在「六步岗位负责人」中调整${incompatibleRoles.map(role => role.label).join('、')}岗位。`);
-              }
-            } else {
-              if (executionPermissions.executor && !supportsManagedTaskPermissions(executionPermissions.executor)) {
-                throw new Error('Antigravity当前通道无法运行带执行权限的事项。请在「执行权限」里选择Codex或DeepSeek作为执行者。');
-              }
-              if (launch && launchMembers.some(member => !supportsManagedTaskPermissions(member))) {
-                throw new Error('Antigravity当前通道无法运行带执行权限的事项。请调整当前负责人或同时启动的助手，也可以选择「仅创建事项」。');
-              }
-            }
+          executionPermissions = createExecutionPermissions(permissionDraft, nativeRunnable, null, true);
+          if (executionPermissions?.executor && !ownerOptions.includes(executionPermissions.executor)) {
+            throw new Error('执行者已不可用，请在执行权限里调整。');
           }
         } catch (error) {
           setTaskFormError(error instanceof Error ? error.message : '请检查所选事项权限。');
@@ -601,24 +672,27 @@ export function ProjectSidebar({
         title,
         goal,
         initiator: 'user',
-        currentOwner: newTaskMode === 'workflow' ? workflowRoles.draft : taskOwner,
+        currentOwner: taskOwner,
+        ...(Object.keys(memberEfforts).length > 0 && {memberEfforts}),
         ...(Object.keys(memberModels).length > 0 && { memberModels }),
+        ...(geminiSlot === 'edge' || geminiSlot === 'chrome' ? { geminiSlot } : {}),
         ...(executionPermissions && { executionPermissions }),
-        launchMembers: launch ? launchMembers : undefined,
-        workflow: newTaskMode === 'workflow' ? { roles: workflowRoles, autoFinalize: true } : undefined,
       };
     }
     setTaskFormBusy(true);
     setTaskFormError(null);
     let needsRetry = false;
     try {
-      await onCreateTask(request);
+      const create = visibleTaskMode === 'daily' && onCreateAddressedTask ? onCreateAddressedTask : onCreateTask;
+      const created = await create(request);
+      if (teamMode) onCreatedForTeam?.(created);
+      if (visibleTaskMode === 'workflow') onCreatedForWorkflow?.(created);
       setNewTaskTitle('');
       setNewTaskGoal('');
+      setNewTaskGeminiSlot('');
       setNewTaskMode('daily');
-      setAdditionalLaunchMembers(ALL_ASSISTANTS);
+      setNewTaskOwner(null);
       setPermissionDraft(emptyPermissionDraft());
-      setWorkflowRoleChoices({});
       setShowNewTask(false);
       if (isOverlayMode) {
         onClose();
@@ -632,7 +706,7 @@ export function ProjectSidebar({
       const attempted = request;
       setSubmittedTasks((current) => {
         const next = new Map(current);
-        if (needsRetry) next.set(attempted.projectId, attempted);
+        if (needsRetry) next.set(attempted.projectId, {request:attempted,mode:visibleTaskMode});
         else next.delete(attempted.projectId);
         return next;
       });
@@ -647,6 +721,8 @@ export function ProjectSidebar({
       <li key={project.projectId}>
         <button
           type="button"
+          title={[project.title + ' · ' + project.projectId, '根目录  '+(project.rootDirectory || project.workspaceLabel || '未绑定'),
+            '最近事项  '+(project.recentTaskTitle || (project.taskCount?'尚未读取':'暂无事项'))].join('\n')}
           className={`project-item ${isActive ? 'is-active' : ''}`}
           aria-current={isActive ? 'true' : undefined}
           onClick={() => {
@@ -669,7 +745,7 @@ export function ProjectSidebar({
               aria-hidden="true"
             />
           </div>
-          <div className="project-item-meta">
+          <div className="project-item-meta" data-disambiguate={projects.some(other => other.projectId !== project.projectId && other.title === project.title)}>
             <span className="project-id-code">{project.projectId}</span>
             <span>
               {Array.isArray(project.activeMembers) &&
@@ -729,10 +805,7 @@ export function ProjectSidebar({
         <div className="ide-sidebar-header">
           <div className="ide-sidebar-title">
             <FolderKanban size={14} aria-hidden="true" />
-            <h2>项目 › 事项</h2>
-            <span className="ide-width-hint">
-              {isCompactSidebar ? '单列钻取' : '双列层级'}
-            </span>
+            <h2>工作台</h2>
           </div>
 
           <button
@@ -747,6 +820,17 @@ export function ProjectSidebar({
           </button>
         </div>
 
+        {isCompactSidebar && (
+          <nav className="wb-level-switch" aria-label="切换项目和事项">
+            <button type="button" aria-label="项目列表" aria-pressed={compactLevel === 'projects'} onClick={() => setCompactLevel('projects')}>
+              <FolderKanban size={16} aria-hidden="true" />项目<span>{projects.length}</span>
+            </button>
+            <button type="button" aria-label="事项列表" aria-pressed={compactLevel === 'tasks'} disabled={!selectedProject}
+              title={selectedProject?.title ?? '先选择项目'} onClick={() => setCompactLevel('tasks')}>
+              <Layers size={16} aria-hidden="true" />事项<span>{tasks.length}</span>
+            </button>
+          </nav>
+        )}
         <div className="hierarchy-columns">
           {/* 第 1 级：合作项目独立列（含真实标签分类筛选与按标签分组） */}
           <section
@@ -777,8 +861,9 @@ export function ProjectSidebar({
                   <button
                     type="button"
                     className={`col-action-btn ${showNewProject ? 'is-active' : ''}`}
+                    aria-haspopup="dialog"
                     onClick={() => {
-                      setShowNewProject((prev) => showWorkspaceManager || !prev);
+                      setShowNewProject(true);
                       setShowWorkspaceManager(false);
                       setProjectFormError(null);
                     }}
@@ -805,11 +890,12 @@ export function ProjectSidebar({
                     type="button"
                     className={`col-action-btn ${showWorkspaceManager ? 'is-active' : ''}`}
                     aria-label="管理工作区"
+                    title="管理工作区"
+                    aria-haspopup="dialog"
                     aria-expanded={showWorkspaceManager}
                     onClick={() => setShowWorkspaceManager((prev) => !prev)}
                   >
                     <FolderOpen size={12} aria-hidden="true" />
-                    <span>工作区</span>
                   </button>
                 )}
                 {onOpenArchive && (
@@ -867,119 +953,80 @@ export function ProjectSidebar({
                 onCreate={onCreateWorkspace}
                 onRename={onRenameWorkspace}
                 onCreated={(workspace) => {
-                  if (showNewProject) setNewProjectWorkspaceId(workspace.workspaceId);
+                  if (showNewProject) useDirectory(workspace.directory, workspace.workspaceId);
                 }}
               />
             )}
 
             {showNewProject && !(showWorkspaceManager && workspaces !== undefined) && (
+              <WorkbenchDialog title="新建合作项目" icon={FolderPlus} onClose={() => setShowNewProject(false)}
+                busy={projectFormBusy || pickingDirectory} closeLabel="取消">
               <form
-                className="inline-create-form"
+                className="inline-create-form wb-project-form"
                 onSubmit={(e) => void handleSubmitProject(e)}
                 data-testid="create-project-form"
               >
-                <div className="form-header-mini">
-                  <strong>新建合作项目</strong>
-                  <button
-                    type="button"
-                    className="ghost-link-btn"
-                    onClick={() => setShowNewProject(false)}
-                  >
-                    取消
-                  </button>
-                </div>
                 {projectFormError && (
                   <div className="inline-alert inline-alert-error" role="alert">
                     {projectFormError}
                   </div>
                 )}
-                <input
-                  type="text"
-                  value={newProjectTitle}
-                  onChange={(e) => setNewProjectTitle(e.target.value)}
-                  placeholder="项目名称"
-                  aria-label="新项目名称"
-                  required
-                />
-                <input
-                  type="text"
-                  value={newProjectId}
-                  onChange={(e) => setNewProjectId(e.target.value)}
-                  placeholder="项目编号（选填，英文/数字，留空自动生成）"
-                  aria-label="新项目编号"
-                />
-                {workspaces !== undefined ? (
-                  <div className="project-workspace-field">
-                    <label>
-                      <span>工作区</span>
-                      <select
-                        aria-label="选择工作区"
-                        value={newProjectWorkspaceId}
-                        onChange={(event) => {
-                          setNewProjectWorkspaceId(event.target.value);
-                          setProjectFormError(null);
-                        }}
-                        disabled={workspacesLoading && workspaces.length === 0}
-                        required
-                      >
-                        <option value="">{workspacesLoading ? '正在读取工作区…' : '选择已有工作区'}</option>
-                        {workspaces.map((workspace) => (
-                          <option key={workspace.workspaceId} value={workspace.workspaceId} disabled={!workspace.available}>
-                            {workspace.name}{workspace.available ? '' : '（目录不可用）'}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    {selectedWorkspace && <span className="workspace-directory">{selectedWorkspace.directory}</span>}
-                    {workspacesError && (
-                      <div className="inline-alert inline-alert-error" role="alert">
-                        {workspacesError}{' '}
-                        {onRefreshWorkspaces && <button type="button" className="ghost-mini-btn" onClick={onRefreshWorkspaces}>重试</button>}
-                      </div>
-                    )}
-                    {!workspacesLoading && !workspacesError && workspaces.length === 0 && (
-                      <p className="workspace-note">从「工作区」添加一个已有目录后即可选择。</p>
-                    )}
+                <div className="wb-folder-first">
+                  <label htmlFor="new-project-path">项目目录</label>
+                  <div className="workspace-picker-row">
+                    <input id="new-project-path" data-dialog-focus type="text" value={selectedWorkspace?.directory ?? newProjectWorkspace}
+                      aria-label="新项目目录" placeholder="选择文件夹，或粘贴完整路径" required={workspaces !== undefined}
+                      disabled={pickingDirectory || projectFormBusy}
+                      onChange={e => useDirectory(e.target.value)} />
+                    <button type="button" className="workspace-browse-btn" onClick={() => void handleBrowseWorkspaceDirectory()}
+                      disabled={pickingDirectory || projectFormBusy} aria-label="打开文件管理器选择目录">
+                      <FolderSearch size={16} aria-hidden="true" />{pickingDirectory ? '选择中…' : '选择目录'}
+                    </button>
                   </div>
-                ) : (
-                  <>
-                    <div className="workspace-picker-row">
-                      <input
-                        type="text"
-                        value={newProjectWorkspace}
-                        onChange={(e) => {
-                          setNewProjectWorkspace(e.target.value);
-                          setWorkspacePickHint(null);
-                        }}
-                        placeholder="本地目录路径（选填，可点右侧打开管理器）"
-                        aria-label="新项目目录"
-                      />
-                      <button
-                        type="button"
-                        className="workspace-browse-btn"
-                        onClick={() => void handleBrowseWorkspaceDirectory()}
-                        disabled={pickingDirectory}
-                        aria-label="打开文件管理器选择目录"
-                        title="打开系统文件管理器选择项目文件夹"
-                      >
-                        <FolderSearch size={12} aria-hidden="true" />
-                        <span>{pickingDirectory ? '选择中…' : '选目录'}</span>
-                      </button>
-                    </div>
-                    {workspacePickHint && (
-                      <p className="workspace-pick-hint" role="status" data-testid="workspace-pick-hint">
-                        {workspacePickHint}
-                      </p>
-                    )}
-                  </>
-                )}
-                <input
-                  type="text"
-                  value={newProjectTags}
-                  onChange={(e) => setNewProjectTags(e.target.value)}
-                  placeholder="分类标签（用逗号或空格分隔）"
-                  aria-label="新项目分类标签"
-                />
+                  {workspaces !== undefined && (workspaces.length > 0 || workspacesError) &&
+                    <div className="wb-recent-folders">
+                      <select aria-label="选择工作区" value={newProjectWorkspaceId} disabled={pickingDirectory || projectFormBusy}
+                        onChange={e => {
+                          const item = workspaces.find(w => w.workspaceId === e.target.value);
+                          if (item) useDirectory(item.directory, item.workspaceId);
+                        }}>
+                        <option value="" disabled>用已保存的目录</option>
+                        {workspaces.map(w => <option key={w.workspaceId} value={w.workspaceId} disabled={!w.available}>
+                          {w.name} · {w.directory}{!w.available && '（已失效）'}
+                        </option>)}
+                      </select>
+                      <button type="button" className="ghost-mini-btn" disabled={pickingDirectory || projectFormBusy}
+                        onClick={() => setShowWorkspaceManager(true)}>管理目录</button>
+                    </div>}
+                  {workspacePickHint && <p role="status" className="workspace-pick-hint" data-testid="workspace-pick-hint">{workspacePickHint}</p>}
+                  {workspacesError && <p role="status" className="workspace-pick-hint">暂时读不到已保存目录，仍可直接选择文件夹。</p>}
+                </div>
+                <label className="compact-select-field">
+                  <span>项目名称</span>
+                  <input type="text" value={newProjectTitle} onChange={e => setNewProjectTitle(e.target.value)}
+                    placeholder={folderName(chosenDirectory) || '默认使用文件夹名称'} aria-label="新项目名称" disabled={projectFormBusy}/>
+                </label>
+                {workspaces !== undefined && <label className="wb-connect-choice">
+                  <input type="checkbox" checked={connectOnCreate} disabled={projectFormBusy}
+                    onChange={e => setConnectOnCreate(e.target.checked)}/>
+                  <span><strong>同时连接本机助手</strong>
+                    <small>{excludedDraft.length?'跳过下方排除的助手，只连接其余本机助手。':'授权Codex、Antigravity和DeepSeek使用此目录。'}只建立连接，不发消息。</small>
+                  </span>
+                </label>}
+                {supportsExclusions && <ProjectExclusions value={excludedDraft} change={setExcludedDraft} creating disabled={pickingDirectory || projectFormBusy}/>}
+                <details className="wb-fold-options">
+                  <summary>标签、说明与项目编号</summary>
+                  <div className="wb-fold-content">
+                <label className="compact-select-field">
+                  <span>分类标签（选填）</span>
+                  <input
+                    type="text"
+                    value={newProjectTags}
+                    onChange={(e) => setNewProjectTags(e.target.value)}
+                    placeholder="用逗号或空格分隔"
+                    aria-label="新项目分类标签"
+                  />
+                </label>
                 {existingTagSuggestions.length > 0 && (
                   <div className="tag-quick-pick-row">
                     <span>已有标签：</span>
@@ -1000,34 +1047,36 @@ export function ProjectSidebar({
                     ))}
                   </div>
                 )}
-                <input
-                  type="text"
-                  value={newProjectDesc}
-                  onChange={(e) => setNewProjectDesc(e.target.value)}
-                  placeholder="一句话说明（选填）"
-                  aria-label="新项目说明"
-                />
-                <div className="member-pick-row">
-                  <span>参与：</span>
-                  {ALL_ASSISTANTS.map((m) => (
-                    <label key={m} className="member-pick-chip">
-                      <input
-                        type="checkbox"
-                        checked={newProjectMembers.includes(m)}
-                        onChange={() => toggleMemberSelection(m)}
-                      />
-                      <span>{MEMBER_PROFILES[m].name}</span>
-                    </label>
-                  ))}
+                <label className="compact-select-field">
+                  <span>项目说明（选填）</span>
+                  <input
+                    type="text"
+                    value={newProjectDesc}
+                    onChange={(e) => setNewProjectDesc(e.target.value)}
+                    placeholder="一句话说明项目用途"
+                    aria-label="新项目说明"
+                  />
+                </label>
+                <label className="compact-select-field">
+                  <span>项目编号（选填）</span>
+                  <input
+                    type="text"
+                    value={newProjectId}
+                    onChange={(e) => setNewProjectId(e.target.value)}
+                    placeholder="留空自动生成"
+                    aria-label="新项目编号"
+                  />
+                </label>
+                  </div>
+                </details>
+                <div className="creation-actions">
+                  <button type="submit" className="ink-button full-width-btn"
+                    disabled={projectFormBusy || pickingDirectory || invalidFolder}>
+                    {projectFormBusy ? (connectNow ? '正在连接本机助手…' : '正在创建…') : connectNow ? '创建并连接' : '创建项目'}
+                  </button>
                 </div>
-                <button
-                  type="submit"
-                  className="ink-button full-width-btn"
-                  disabled={projectFormBusy || (workspaces !== undefined && !selectedWorkspace?.available)}
-                >
-                  {projectFormBusy ? '正在创建…' : '创建并进入该项目'}
-                </button>
               </form>
+              </WorkbenchDialog>
             )}
 
             <div className="col-scroll-area">
@@ -1111,14 +1160,6 @@ export function ProjectSidebar({
           >
             <div className="col-toolbar">
               <div className="col-title-row">
-                <button
-                  type="button"
-                  className="mobile-back-btn"
-                  onClick={() => setCompactLevel('projects')}
-                >
-                  <ArrowLeft size={12} aria-hidden="true" />
-                  <span>项目</span>
-                </button>
                 <span className="col-level-tag is-l2">L2</span>
                 <Layers size={12} aria-hidden="true" />
                 <h3 className="truncate-heading">
@@ -1129,8 +1170,9 @@ export function ProjectSidebar({
                   <button
                     type="button"
                     className={`col-action-btn ${showNewTask ? 'is-active' : ''}`}
+                    aria-haspopup="dialog"
                     onClick={() => {
-                      setShowNewTask((prev) => !prev);
+                      setShowNewTask(true);
                       setTaskFormError(null);
                     }}
                   >
@@ -1149,40 +1191,21 @@ export function ProjectSidebar({
                   {projectWorkspace && (
                     <span className="project-workspace-badge" title={projectWorkspace.directory}>
                       <FolderOpen size={11} aria-hidden="true" />
-                      {projectWorkspace.name}
+                      <span>{projectWorkspace.name}</span>
                     </span>
                   )}
-                  <Tag size={11} className="tag-bar-icon" aria-hidden="true" />
-                  {(selectedProject.tags ?? []).map((tag) => (
-                    <span key={tag} className="editable-tag-pill">
-                      <span>{tag}</span>
-                      {canEditProjectTags && (
-                        <button
-                          type="button"
-                          className="tag-remove-btn"
-                          aria-label={`移除标签 ${tag}`}
-                          disabled={tagSaving}
-                          onClick={() =>
-                            void handleRemoveTagFromSelectedProject(tag)
-                          }
-                        >
-                          <X size={10} aria-hidden="true" />
-                        </button>
-                      )}
-                    </span>
-                  ))}
-                  {canEditProjectTags && (
-                    <button
-                      type="button"
-                      className="tag-add-trigger"
-                      onClick={() => setShowTagAdder((prev) => !prev)}
-                      aria-expanded={showTagAdder}
-                    >
-                      + 标签
+                  {(canEditProjectTags || Boolean(selectedProject.tags?.length)) && (
+                    <button type="button" className="tag-add-trigger" aria-haspopup="dialog"
+                      aria-label={canEditProjectTags ? '+ 标签' : '查看标签'}
+                      title={selectedProject.tags?.join('、') || '添加标签'}
+                      onClick={() => setShowTagAdder(true)}>
+                      <Tag size={13} aria-hidden="true" />
+                      {selectedProject.tags?.length ? <><span className="compact-tag-name">{selectedProject.tags[0]}</span>
+                        {selectedProject.tags.length>1 && <span>+{selectedProject.tags.length-1}</span>}</>:'标签'}
                     </button>
                   )}
                   {onManageProject && selectedProject.revision !== undefined && (
-                    <button type="button" className="tag-explorer-btn" disabled={tagSaving} onClick={() => onManageProject(selectedProject)}>
+                    <button type="button" className="tag-explorer-btn" title="管理项目" aria-label="管理项目" disabled={tagSaving} onClick={() => onManageProject(selectedProject)}>
                       <Pencil size={11} aria-hidden="true" />
                       <span>管理项目</span>
                     </button>
@@ -1213,8 +1236,13 @@ export function ProjectSidebar({
 
               {selectedProject && projectConnections && (
                 <ProjectConnectionPanel key={selectedProject.projectId} connections={projectConnections}
+                  excluded={selectedProject.excludedMembers} task={tasks.find(t=>t.taskId===selectedTaskId)}
+                  projectName={selectedProject.title} open={showConnections} onOpenChange={setShowConnections}
+                  workBuddyPairing={workBuddyPairing}
+                  workBuddyIntlPairing={workBuddyIntlPairing}
                   workspaceLabel={selectedProject.workspaceLabel} onPickDirectory={onPickDirectory}
                   refreshError={projectConnectionsError} onRefresh={onRefreshProjectConnections}
+                  onConnect={onConnectProjectDirectory}
                   onUpdate={onUpdateProjectConnection} onAuthorizeDirectory={onAuthorizeProjectDirectory} />
               )}
               {!projectConnections && projectConnectionsError && (
@@ -1231,7 +1259,29 @@ export function ProjectSidebar({
               )}
 
               {showTagAdder && selectedProject && (
-                <form
+                <WorkbenchDialog title="项目标签" subtitle={selectedProject.title} icon={Tag}
+                  busy={tagSaving} onClose={() => setShowTagAdder(false)}>
+                  <div className="wb-project-tags">
+                  {(selectedProject.tags ?? []).map((tag) => (
+                    <span key={tag} className="editable-tag-pill">
+                      <span>{tag}</span>
+                      {canEditProjectTags && (
+                        <button
+                          type="button"
+                          className="tag-remove-btn"
+                          aria-label={`移除标签 ${tag}`}
+                          disabled={tagSaving}
+                          onClick={() =>
+                            void handleRemoveTagFromSelectedProject(tag)
+                          }
+                        >
+                          <X size={10} aria-hidden="true" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                  </div>
+                {canEditProjectTags && <form
                   className="tag-adder-form"
                   onSubmit={(e) => {
                     e.preventDefault();
@@ -1244,7 +1294,7 @@ export function ProjectSidebar({
                     onChange={(e) => setTagDraft(e.target.value)}
                     placeholder="输入新分类标签…"
                     aria-label="添加项目分类标签"
-                    autoFocus
+                    data-dialog-focus
                   />
                   <button
                     type="submit"
@@ -1253,7 +1303,8 @@ export function ProjectSidebar({
                   >
                     添加
                   </button>
-                </form>
+                </form>}
+                </WorkbenchDialog>
               )}
 
               <div className="task-filter-row">
@@ -1282,7 +1333,7 @@ export function ProjectSidebar({
                       {mode === 'all'
                         ? '全部'
                         : mode === 'daily'
-                          ? '日常'
+                          ? '对话'
                           : '工作流'}
                     </button>
                   ))}
@@ -1291,142 +1342,114 @@ export function ProjectSidebar({
             </div>
 
             {showNewTask && selectedProject && (
+              <WorkbenchDialog title="新建事项" icon={Layers} subtitle={selectedProject.title}
+                onClose={() => setShowNewTask(false)} busy={taskFormBusy} closeLabel="取消" wide>
               <form
-                className="inline-create-form"
+                className="inline-create-form task-create-form"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  void handleSubmitTask(event.currentTarget, newTaskMode === 'daily' && launchMembers.length > 0);
+                  void handleSubmitTask(event.currentTarget);
                 }}
                 data-testid="create-task-form"
               >
-                <div className="form-header-mini">
-                  <strong>在「{selectedProject.title}」新建事项</strong>
-                  <button
-                    type="button"
-                    className="ghost-link-btn"
-                    onClick={() => setShowNewTask(false)}
-                  >
-                    取消
-                  </button>
-                </div>
                 {(taskFormError || retryTask) && (
                   <div className="inline-alert inline-alert-error" role="alert">
                     {taskFormError ?? '未能确认创建结果，请用同一编号重试。'}
                   </div>
                 )}
-                <input
-                  type="text"
-                  value={retryTask?.title ?? newTaskTitle}
-                  onChange={(e) => setNewTaskTitle(e.target.value)}
-                  placeholder="事项名称"
-                  aria-label="新事项名称"
-                  disabled={taskFormBusy || Boolean(retryTask)}
-                  required
-                />
-                <textarea
-                  rows={2}
-                  value={retryTask?.goal ?? newTaskGoal}
-                  onChange={(e) => setNewTaskGoal(e.target.value)}
-                  placeholder="事项目标与验收要求（选填）"
-                  aria-label="新事项目标"
-                  disabled={taskFormBusy || Boolean(retryTask)}
-                />
-                <div className={visibleTaskMode === 'daily' ? 'form-two-col' : undefined}>
+                <label className="compact-select-field">
+                  <span>事项名称</span>
+                  <input
+                    type="text"
+                    data-dialog-focus
+                    value={retryTask?.title ?? newTaskTitle}
+                    onChange={(e) => setNewTaskTitle(e.target.value)}
+                    placeholder="例如：复核五月出货单"
+                    aria-label="新事项名称"
+                    disabled={taskFormBusy || Boolean(retryTask)}
+                    required
+                  />
+                </label>
+                <label className="compact-select-field">
+                  <span>事项目标与验收要求（选填）</span>
+                  <textarea
+                    rows={2}
+                    value={retryTask?.goal ?? newTaskGoal}
+                    onChange={(e) => setNewTaskGoal(e.target.value)}
+                    aria-label="新事项目标"
+                    disabled={taskFormBusy || Boolean(retryTask)}
+                  />
+                </label>
+                <div className="form-two-col">
                   <label className="compact-select-field">
-                    <span>起始模式</span>
-                    <select
-                      value={visibleTaskMode}
-                      disabled={taskFormBusy || Boolean(retryTask)}
-                      onChange={(e) =>
-                        setNewTaskMode(e.target.value as TaskMode)
-                      }
-                    >
-                      <option value="daily">日常模式（默认）</option>
-                      <option value="workflow">六步工作流模式</option>
+                    <span>创建后打开</span>
+                    <select value={visibleTaskMode} disabled={taskFormBusy || Boolean(retryTask)}
+                      onChange={e => {
+                        setNewTaskMode(e.target.value as TaskMode | 'team');
+                        if (e.target.value === 'team' && (taskOwner === 'user' || !leadOptions.some(member => member === taskOwner))) setNewTaskOwner(null);
+                      }}>
+                      <option value="daily">{onCreatedForTeam?'项目对话 · 自由模式':'项目对话'}</option>
+                      {onCreatedForTeam && <option value="team" disabled={!leadOptions.length}>专业协作</option>}
+                      {onCreatedForWorkflow && <option value="workflow">六步工作流设置</option>}
                     </select>
                   </label>
-                  {visibleTaskMode === 'daily' && <label className="compact-select-field">
-                    <span>当前负责人</span>
-                    <select
-                      value={retryTask?.currentOwner ?? taskOwner}
-                      disabled={taskFormBusy || Boolean(retryTask)}
-                      onChange={(e) =>
-                        setNewTaskOwner(e.target.value as AssistantMemberId)
-                      }
-                    >
-                      {projectMembers.map((m) => (
-                        <option key={m} value={m}>
-                          {MEMBER_PROFILES[m].name}
-                        </option>
-                      ))}
+                  <label className="compact-select-field">
+                    <span>{teamMode ? '总策划' : '当前负责人'}</span>
+                    <select value={retryTask?.currentOwner ?? taskOwner} disabled={taskFormBusy || Boolean(retryTask)}
+                      onChange={e => setNewTaskOwner(e.target.value as MemberId)}>
+                      {(!teamMode || taskOwner === 'user') && <option value="user">{teamMode ? '请选择可用的总策划' : '稍后指定'}</option>}
+                      {ownerChoices.map(member => <option key={member} value={member}>{MEMBER_PROFILES[member].name}{ownerHint(member)?' · '+ownerHint(member):''}</option>)}
+                      {retryTask?.currentOwner && retryTask.currentOwner !== 'user' && !ownerChoices.includes(retryTask.currentOwner) &&
+                        <option value={retryTask.currentOwner}>{MEMBER_PROFILES[retryTask.currentOwner].name}（待核对）</option>}
                     </select>
-                  </label>}
+                  </label>
                 </div>
-                {visibleTaskMode === 'workflow' && <>
-                  <fieldset className="create-workflow-roles" disabled={taskFormBusy || Boolean(retryTask)}>
-                    <legend>六步岗位负责人</legend>
-                    {WORKFLOW_STAGES.map(({ id, label }) => (
-                      <label key={id}>{label}
-                        <select aria-label={`${label}负责人`} value={workflowRoles[id]} onChange={event => {
-                          const member = event.target.value as AssistantMemberId;
-                          if (id === 'execute') setPermissionDraft(current => ({ ...current, executor: member }));
-                          else setWorkflowRoleChoices(current => ({ ...current, [id]: member }));
-                        }}>
-                          {retryTask ? <option value={workflowRoles[id]}>{MEMBER_PROFILES[workflowRoles[id]].name}</option>
-                            : projectMembers.map(member => <option key={member} value={member}>{MEMBER_PROFILES[member].name}</option>)}
-                        </select>
-                      </label>
-                    ))}
-                  </fieldset>
-                  {workflowUnready.length > 0 && <p className="popover-hint" role="status">
-                    {workflowUnready.map(member => MEMBER_PROFILES[member].name).join('、')}尚未就绪，轮到时将等待。可在「三助手项目关联」查看。
-                  </p>}
-                </>}
-                {visibleTaskMode === 'daily' && runnableMembers.length > 0 && (
-                  <fieldset className="task-launch-members">
-                    <legend>同时启动的助手</legend>
-                    {runnableMembers.map((member) => (
-                      <label key={member}>
-                        <input type="checkbox" checked={(retryTask ? retryTask.launchMembers ?? [] : launchMembers).includes(member)}
-                          disabled={taskFormBusy || Boolean(retryTask) || member === taskOwner}
-                          onChange={(event) => {
-                            const checked = event.target.checked;
-                            setAdditionalLaunchMembers((current) => checked
-                              ? [...current, member] : current.filter((item) => item !== member));
-                          }} />
-                        {MEMBER_PROFILES[member].name}
-                      </label>
-                    ))}
-                  </fieldset>
-                )}
-                <TaskModelFields key={`models-${selectedProject.projectId}`} members={projectMembers}
+                {taskOwner==='gemini' && chooseCloud}
+                {supportsExclusions && <div className="owner-summary">
+                  {taskOwner!=='user' && <><strong>{MEMBER_PROFILES[taskOwner].name}</strong>
+                    {ownerHint(taskOwner) && <em>{ownerHint(taskOwner)}</em>}<small>剩余额度未上报</small></>}
+                  {!!selectedProject.excludedMembers?.length && <span>本项目已排除 {selectedProject.excludedMembers.map(m=>MEMBER_PROFILES[m].name).join('、')}</span>}
+                </div>}
+                <p className="wb-create-note">{teamMode ? '先与总策划确认需求。可套用岗位方案，也可交给总策划安排。'
+                  : visibleTaskMode === 'workflow' ? '创建后可以设置六步分工，确认启动后才会派发。'
+                  : '创建只保存事项。发出第一条消息后，助手才会开始工作。'}</p>
+                {(ownerLost || !ownerChoices.length || projectConnectionsError) && !retryTask &&
+                  <div className="wb-ready-notice" role="status">
+                    {ownerLost ? '原负责人当前不可用，请重新选择或稍后指定。' : '当前没有可用的助手，可以先保存事项。'}
+                    <button type="button" className="ghost-mini-btn" onClick={() => {
+                      if (projectConnections) {setShowNewTask(false);setShowConnections(true);}
+                      else onRefreshProjectConnections();
+                    }}>{projectConnections ? '查看连接' : '刷新连接'}</button>
+                  </div>}
+                <details className="wb-fold-options">
+                  <summary>模型与执行权限{managedPermissions && ' · 已自定义权限'}</summary>
+                  <div className="wb-fold-content">
+                {taskOwner!=='gemini' && chooseCloud}
+                <CreationModelFields key={`models-${selectedProject.projectId}`} members={ownerOptions}
+                  geminiSlot={workflowSlot}
                   load={getProjectModelCapabilities} busy={taskFormBusy}
-                  submittedModels={retryTask ? retryTask.memberModels ?? {} : undefined} />
+                  submittedModels={retryTask ? retryTask.memberModels ?? {} : undefined}
+                  submittedEfforts={retryTask?.memberEfforts} />
                 {executionPermissionsApi && <TaskPermissionFields key={`permissions-${selectedProject.projectId}`}
                   directory={projectConnections?.directory}
-                  api={executionPermissionsApi} projectId={selectedProject.projectId} members={projectMembers}
-                  executor={visibleTaskMode === 'workflow' ? workflowRoles.execute : launchMembers.length === 1 ? launchMembers[0] : null}
-                  chooseExecutor={visibleTaskMode === 'daily'} draft={permissionDraft} onChange={setPermissionDraft}
+                  api={executionPermissionsApi} projectId={selectedProject.projectId} members={nativeRunnable}
+                  executorChoices={ownerOptions.map(member => ({member}))}
+                  executor={null} chooseExecutor draft={permissionDraft} onChange={setPermissionDraft}
                   disabled={taskFormBusy} submitted={retryTask ? retryTask.executionPermissions ?? {} : undefined} />}
-                <button
-                  type="submit"
-                  className="ink-button full-width-btn"
-                  disabled={taskFormBusy}
-                >
-                  {taskFormBusy ? '正在创建…' : retryTask ? '重试创建（同编号）' : newTaskMode === 'workflow' ? '创建并启动六步工作流' : launchMembers.length > 0
-                    ? '创建并启动' : '创建事项并打开公开群'}
-                </button>
-                {!retryTask && newTaskMode === 'daily' && launchMembers.length > 0 && (
-                  <button type="button" className="subtle-button full-width-btn" disabled={taskFormBusy}
-                    onClick={(event) => {
-                      if (event.currentTarget.form) void handleSubmitTask(event.currentTarget.form);
-                    }}>仅创建事项</button>
-                )}
+                  </div>
+                </details>
+                <div className="creation-actions">
+                  <button type="submit" className="ink-button full-width-btn" disabled={taskFormBusy || creationBlocked}>
+                    {taskFormBusy ? '正在创建…' : retryTask ? '重试创建（同编号）' : '创建事项'}
+                  </button>
+                </div>
               </form>
+              </WorkbenchDialog>
             )}
 
-            <div className="col-scroll-area">
-              {tasksLoading ? (
+            {/* A receipt refreshes this list in place. Keep the focused row and scroll position. */}
+            <div className="col-scroll-area" aria-busy={tasksLoading}>
+              {tasksLoading && (!tasks.length || tasks.some(task => task.projectId !== selectedProjectId)) ? (
                 <div className="loading-stack" role="status" aria-live="polite">
                   <div className="skeleton-card" />
                   <div className="skeleton-card" />
@@ -1449,7 +1472,7 @@ export function ProjectSidebar({
                     </strong>
                     <p>
                       {tasks.length === 0
-                        ? '可点击上方「新建事项」选择起始模式。日常事项进入后即可发言，也可从输入框下方启动工作流。'
+                        ? '新建事项后，可直接对话或请总策划统筹。'
                         : '清空筛选词或切换模式过滤查看全部事项。'}
                     </p>
                   </div>
@@ -1473,6 +1496,7 @@ export function ProjectSidebar({
                       <li key={task.taskId}>
                         <button
                           type="button"
+                          title={task.title + ' · ' + getTaskModeLabel(task.mode) + ' · ' + task.currentVersion + ' · ' + getMemberProfile(task.currentOwner).name}
                           className={`task-item ${isActive ? 'is-active' : ''}`}
                           aria-current={isActive ? 'true' : undefined}
                           onClick={() => {
@@ -1485,7 +1509,7 @@ export function ProjectSidebar({
                           <div className="task-item-top">
                             <span className="task-item-title">{task.title}</span>
                             <span className={`status-pill status-${task.status}`}>
-                              {getTaskStatusLabel(task.status)}
+                              {getTaskStatusLabel(task)}
                             </span>
                           </div>
                           {task.goal && <p className="task-item-goal-preview">{task.goal}</p>}

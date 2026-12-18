@@ -1,0 +1,45 @@
+.wb-dialog .wb-folder-first, .wb-dialog .wb-fold-content {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 10px;
+}
+.wb-dialog .wb-folder-first > label { color: var(--ink-primary); font-size: 14px; font-weight: 650; }
+.wb-folder-first :is(.workspace-picker-row, .wb-recent-folders) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+}
+.wb-dialog .wb-folder-first .workspace-browse-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  border-radius: 10px; min-height: 40px; padding-inline: 15px; white-space: nowrap;
+}
+.wb-dialog .wb-folder-first .wb-recent-folders select {
+  width: 100%; min-width: 0; min-height: 32px; color: var(--ink-secondary);
+  font-size: 13px; background: var(--wb-soft); border-color: transparent;
+  text-overflow: ellipsis; cursor: pointer;
+}
+.wb-dialog .wb-fold-options {
+  border-block-start: 1px solid var(--line-soft);
+  padding: 12px 0 0;
+}
+.wb-fold-options > summary { cursor: pointer; font-size: 14px; color: var(--ink-secondary); font-weight: 550; }
+.wb-fold-options > summary:hover, .wb-fold-options[open] > summary { color: var(--accent, #504ec1); }
+.wb-dialog .wb-fold-content { gap: 14px; padding: 16px 0 2px; }
+.wb-dialog .wb-connect-choice {
+  display: flex; align-items: flex-start; gap: 11px; border-radius: 12px;
+  padding: 14px 16px; line-height: 1.6; color: var(--ink-primary);
+  background: var(--wb-soft); font-size: 14px; cursor: pointer;
+}
+.wb-dialog .wb-connect-choice input[type=checkbox] { margin-top: 3px; width: 16px; height: 16px; flex: none; accent-color: #5354bd; }
+.wb-dialog .wb-connect-choice small, .wb-dialog .wb-create-note, .wb-dialog .wb-link-note,
+.wb-dialog .wb-link-result, .wb-ready-notice {
+  display: block; font-size: 13px; margin: 3px 0 0; color: var(--ink-secondary); line-height: 1.65; overflow-wrap: anywhere;
+}
+.wb-dialog .wb-create-note { margin-top: -7px; }
+.wb-dialog .wb-link-result { padding: 9px 13px; border-radius: 9px; background: #e5f6f2; color: #0a6d5e; }
+.wb-ready-notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+@media(max-width: 460px) {
+  .wb-folder-first :is(.workspace-picker-row, .wb-recent-folders) { gap: 4px; }
+  .wb-dialog .wb-folder-first .workspace-browse-btn { padding-inline: 9px; }
+}

@@ -1,11 +1,25 @@
-export type MemberId = 'codex' | 'antigravity' | 'deepseek' | 'user';
-export type AssistantMemberId = 'codex' | 'antigravity' | 'deepseek';
+export type WorkBuddyMember = 'workbuddy' | 'workbuddy-intl';
+export type WorkBuddyMap<T> = Partial<Record<WorkBuddyMember, T>>;
+export type AssistantMemberId = 'codex' | 'antigravity' | 'deepseek' | 'gemini' | WorkBuddyMember;
+export type MemberId = AssistantMemberId | 'user';
 export type TaskMemberModels = Partial<Record<AssistantMemberId, string>>;
+export const REASONING_LEVELS = ['off', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
+export type ReasoningLevel = typeof REASONING_LEVELS[number];
+export const isReasoningLevel = (v: unknown): v is ReasoningLevel => (REASONING_LEVELS as readonly unknown[]).includes(v);
+export function isMemberEffort(member: unknown, value: unknown): value is ReasoningLevel {
+  if (!isReasoningLevel(value)) return false;
+  if (member === 'deepseek') return ['off','low','high','max'].includes(value);
+  if (member === 'codex') return value !== 'off';
+  return member === 'antigravity' && ['low','medium','high','xhigh'].includes(value);
+}
+export type TaskMemberEfforts = Partial<Record<AssistantMemberId, ReasoningLevel>>;
+export type SaveTaskModel = (member: AssistantMemberId, model: string | null, effort?: ReasoningLevel | null) => Promise<void>;
 export interface UpdateTaskMemberModelRequest {
   projectId: string;
   taskId: string;
   member: AssistantMemberId;
   model: string | null;
+  effort?: ReasoningLevel | null;
   expectedRevision: number;
   requestId: string;
 }
@@ -21,6 +35,25 @@ export type WorkflowStageId =
   | 'approve';
 
 export type WorkflowRoles = Record<WorkflowStageId, AssistantMemberId>;
+
+export type WorkflowSessionPolicy = 'stage' | 'shared' | 'custom';
+export type WorkflowSessionGroups = Partial<Record<WorkflowStageId, string>>;
+export interface WorkflowSessionOptions {
+  sessionPolicy?: WorkflowSessionPolicy;
+  sessionGroups?: WorkflowSessionGroups;
+}
+
+export type WorkflowStageModels = Partial<Record<WorkflowStageId, string>>;
+export type WorkflowStageEfforts = Partial<Record<WorkflowStageId, ReasoningLevel>>;
+export interface WorkflowStageModelOptions {
+  stageModels?: WorkflowStageModels;
+  stageEfforts?: WorkflowStageEfforts;
+}
+
+export interface WorkflowLaunchOptions extends WorkflowSessionOptions, WorkflowStageModelOptions {
+  roles?: Partial<WorkflowRoles>;
+  autoFinalize?: boolean;
+}
 
 export type ReceiptOutcome = 'complete' | 'return' | 'decision' | 'no_objections';
 
@@ -89,7 +122,7 @@ export interface WorkflowAssistance {
   requirementId?: string;
 }
 
-export interface WorkflowInfo {
+export interface WorkflowInfo extends WorkflowSessionOptions, WorkflowStageModelOptions {
   workflowId: string;
   inputVersion?: string;
   recentChatter?: WorkflowChatter[];
@@ -101,6 +134,7 @@ export interface WorkflowInfo {
   holdAfterHandoffId?: string;
   heldNextStage?: WorkflowStageId | null;
   heldReceiptId?: string;
+  heldDesktopMember?: WorkBuddyMember;
   heldRecipientChanged?: boolean;
   nextStage?: WorkflowStageId | null;
   returnTargets?: WorkflowStageId[];
@@ -208,13 +242,41 @@ export type ModelSource = 'acp_confirmed' | 'acp_default' | 'client_reported' | 
 export type SessionBusyOrigin = 'acp_write_handle' | 'deepseek_desktop_bridge';
 
 /** 逐次运行的安全公开结构（后端 runsFor 标准化输出） */
+export type SoloScope = 'text'|'read'|'edit'|'work';
+export interface CloudProgress {
+  slot:'edge'|'chrome';
+  state:string;
+  phase:string|null;
+  counted:boolean;
+  submittedAt:string|null;
+  lastProgressAt:string|null;
+  checkedAt:string|null;
+  linked:boolean;
+  answerSaved:boolean;
+  draftSaved?:boolean;
+  receiptSaved:boolean;
+  webStopped:boolean;
+  pageModel:string|null;
+  pageEffort:string|null;
+}
+export interface CloudRoute {
+  slot:'edge'|'chrome';
+  busy:boolean;
+  pendingCheck:boolean;
+  last?:CloudProgress & {handoffId:string;at:string;effectiveModel:string|null;runState:string};
+}
+
 export interface ExecutionRun {
+  cloud?:CloudProgress;
   runId: string;
   handoffId: string;
   recipient: AssistantMemberId;
   source: string;
   state: string;
   createdAt: string;
+  queuedAt?: string;
+  budgetPausedAt?: string;
+  unconfirmedAt?: string;
   startedAt?: string | null;
   endedAt?: string | null;
   /** null 表示本次派发选择「系统/CLI 默认」 */
@@ -223,12 +285,16 @@ export interface ExecutionRun {
   modelSource: ModelSource;
   provider: string | null;
   errorCode: string | null;
-  metadata?: { sessionBusyOrigin: SessionBusyOrigin };
+  metadata?: {
+    sessionBusyOrigin?: SessionBusyOrigin;
+    contextAtDispatch?: { pressureTokens: number; contextWindow: number };
+  };
   approvalCount: number;
   detail: string | null;
 }
 
 export interface RunnerModelCapabilities {
+  reasoning?: { model: string; levels: ReasoningLevel[]; current: ReasoningLevel | null }[];
   probed: boolean;
   authStatus: 'ready' | 'login_required' | 'unknown' | string;
   defaultModel: string | null;
@@ -238,12 +304,13 @@ export interface RunnerModelCapabilities {
   note: string | null;
 }
 
-export type DataSourceMode = 'hub';
+export type DataSourceMode = 'demo' | 'hub';
 export type ConnectionStatus =
   | 'connected'
   | 'auth_required'
   | 'disconnected'
   | 'reconnecting';
+export type DemoLedgerStage = 'queued' | 'completed';
 
 export interface CapturedGoalEntry {
   id: string;
@@ -254,6 +321,10 @@ export interface CapturedGoalEntry {
 }
 
 export interface ProjectSummary {
+  excludedMembers?:AssistantMemberId[];
+  rootDirectory?:string;
+  cloudSlots?:{active:'edge'|'chrome';held:('edge'|'chrome')[]};
+  recentTaskTitle?:string;
   projectId: string;
   title: string;
   description: string;
@@ -269,11 +340,14 @@ export interface ProjectSummary {
 }
 
 export interface CreateProjectRequest {
+  excludedMembers?:AssistantMemberId[];
   projectId: string;
   title: string;
   description?: string;
   workspaceId?: string;
   workspaceLabel?: string;
+  projectDirectory?: string;
+  connectDirectory?: string;
   tags?: string[];
   members: AssistantMemberId[];
 }
@@ -297,10 +371,12 @@ export interface CreateTaskRequest {
   goal: string;
   initiator?: MemberId;
   currentOwner?: MemberId;
+  geminiSlot?: 'edge' | 'chrome';
   inputVersion?: string;
   memberModels?: TaskMemberModels;
+  memberEfforts?: TaskMemberEfforts;
   launchMembers?: AssistantMemberId[];
-  workflow?: { roles?: Partial<WorkflowRoles>; autoFinalize?: boolean };
+  workflow?: WorkflowLaunchOptions;
   executionPermissions?: ExecutionPermissionsRequest;
 }
 
@@ -348,6 +424,7 @@ export interface ProjectTestCommand {
 export type ProjectAppState = 'unbound' | 'linked' | 'session_ready' | 'requested' | 'manual' | 'unavailable' | 'authorization_required';
 
 export interface ProjectConnections {
+  manualDispatch?: boolean;
   projectId: string;
   directory: string | null;
   apps: {
@@ -356,6 +433,7 @@ export interface ProjectConnections {
     detail: string | null;
     nativeProjectId: string | null;
     runnable: boolean;
+    directAvailable?: boolean;
   }[];
 }
 
@@ -367,7 +445,7 @@ export interface WorkbenchApproval {
   taskId: string;
   projectTitle?: string;
   taskTitle?: string;
-  member: AssistantMemberId;
+  member: AssistantMemberId | 'gemini-edge' | 'gemini-chrome';
   runId: string;
   tool: string;
   title: string;
@@ -380,12 +458,18 @@ export interface WorkbenchApproval {
 }
 
 export interface TaskDispatchIssue {
+  cloud?:CloudProgress;
+  readiness?: { received:number; total:number };
+  notSent?: boolean;
   state: 'authentication_required' | 'failed' | 'waiting_approval' | 'needs_check' | 'model_blocked';
   handoffId: string;
   recipient?: AssistantMemberId;
   runId?: string;
   detail: string;
   attemptedAt: string;
+  waitingSince?: string;
+  startConfirmed?: boolean;
+  busyAttempts?: number;
   canRetry: boolean;
   canRecover?: boolean;
   canStartOnce?: boolean;
@@ -399,11 +483,17 @@ export interface PendingHandoffDecision {
 }
 
 export interface TaskSummary {
+  soloScope?:SoloScope|null;
+  cloudRoute?:CloudRoute;
+  awaitingTeamReply?: boolean;
+  teamActivity?: string;
+  geminiSlot?: 'edge' | 'chrome' | null;
   projectId: string;
   taskId: string;
   title: string;
   goal: string;
   memberModels?: TaskMemberModels;
+  memberEfforts?: TaskMemberEfforts;
   capturedGoals: CapturedGoalEntry[];
   supportsGoalCapture: boolean;
   mode: TaskMode;
@@ -416,6 +506,7 @@ export interface TaskSummary {
   revision?: number;
   allowedActions: AllowedAction[];
   dispatch?: TaskDispatchIssue;
+  dispatchIssues?: TaskDispatchIssue[];
   workflowDecisionQueuedHandoffs?: Array<{ handoffId: string; summary: string }>;
   pendingHandoffDecisions?: PendingHandoffDecision[];
   updatedAt: string;
@@ -426,13 +517,20 @@ export interface TaskSummary {
 
 export interface TaskSessionReference {
   member: AssistantMemberId;
+  roleName?: string;
+  coordinator?: boolean;
   provider: string;
   sessionId: string;
   createdAt: string;
   workspaceMatches: boolean;
+  stages?: WorkflowStageId[];
+  currentRound?: boolean;
+  roundId?: string;
+  generation?: number;
+  contextPercent?: number;
 }
 
-export interface TaskControlRequest {
+export interface TaskControlRequest extends WorkflowLaunchOptions {
   projectId: string;
   taskId: string;
   action: 'retry_dispatch' | 'start_once' | 'reset_automatic_budget' | 'start_workflow' | 'withdraw_handoff' | 'pause' | 'resume' | 'return_to_execute' | 'resolve_handoff_decision' | 'recover' | 'interrupt' | 'reassign'
@@ -463,8 +561,6 @@ export interface TaskControlRequest {
   expectedRevision?: number;
   discardRunningClaim?: true;
   useTaskModel?: boolean;
-  roles?: Partial<WorkflowRoles>;
-  autoFinalize?: boolean;
   evidenceIds?: string[];
   /** 中断补充要求；重跑时作为新一轮的冻结输入 */
   operatorInput?: string;
@@ -513,11 +609,23 @@ export interface SendGroupMessageRequest {
   captureToGoal?: boolean;
 }
 
+export interface ParallelDispatch {
+  members: AssistantMemberId[];
+  reviewer: AssistantMemberId | null;
+  models?: Partial<Record<AssistantMemberId,string|null>>;
+  efforts?: Partial<Record<AssistantMemberId,ReasoningLevel|null>>;
+  directory?: string;
+  projectFiles?: string[];
+}
 export type QuickDispatchRequest = Omit<SendGroupMessageRequest, 'kind' | 'captureToGoal'> & {
   kind: 'quick_dispatch';
+  expectedGeminiSlot?: 'edge'|'chrome';
+  parallel?: ParallelDispatch;
+  delegation?: import('../api/delegations').DelegationOptions;
   recipient: AssistantMemberId;
   /** 省略沿用事项设置；null 为本次使用客户端默认。 */
   requestedModel?: string | null;
+  requestedEffort?: ReasoningLevel | null;
 };
 
 export interface SendGroupMessageResult {
@@ -528,6 +636,8 @@ export interface SendGroupMessageResult {
   created?: boolean;
   event?: PublicTimelineEvent;
   capturedGoal?: CapturedGoalEntry;
+  /** 样例模式下触发 @成员 后的演示回复与状态条（真实 Hub 由服务端事件流推进） */
+  simulatedFollowUp?: boolean;
 }
 
 export interface EvidenceRef {
@@ -556,6 +666,9 @@ export interface InboxEntrySummary {
   taskTitle: string;
   handoffId: string;
   sender: MemberId;
+  assignedTo?: MemberId;
+  submittedAt?: string;
+  deliverTo?: MemberId;
   /** 实际收件人；'user' 表示操作者自己的「我的收件箱」 */
   recipient: MemberId;
   sequence: number;
@@ -576,6 +689,7 @@ export interface ReceiptTransition {
 }
 
 export interface ReceiptPreview {
+  bodyLength?:number;
   receiptId?: string;
   decisionResolution?: 'continue' | 'close' | 'return_to_execute';
   memberId: AssistantMemberId;
@@ -617,6 +731,7 @@ export interface InboxHandoffDetail {
   taskId: string;
   handoffId: string;
   sender: MemberId;
+  assignedTo?: MemberId;
   recipient: MemberId;
   sequence: number;
   kind: InboxKind;
@@ -672,7 +787,7 @@ export interface HubHealthInfo {
 
 export interface DirectoryPickResult {
   cancelled: boolean;
-  /** 桌面端原生文件管理器或本机 Hub 返回的完整绝对路径 */
+  /** 桌面端原生文件管理器或本机 Hub 返回的完整绝对路径（如 D:\\Projects\\MyApp） */
   path?: string;
   /** 浏览器目录选择兜底时拿到的文件夹名（受浏览器安全沙箱限制不含盘符） */
   folderName?: string;

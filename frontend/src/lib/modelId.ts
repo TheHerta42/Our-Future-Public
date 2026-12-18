@@ -18,5 +18,7 @@ export function isModelId(value: unknown): value is string {
 
 export function modelIdLabel(value: string) {
   const route = deepseekRoute(value);
-  return route ? route.join(' · ') : value;
+  if (!route) return value;
+  const [source, model] = route;
+  return source === 'workbuddy' || source === 'workbuddy-intl' ? model : route.join(' · ');
 }

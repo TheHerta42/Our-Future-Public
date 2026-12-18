@@ -10,6 +10,44 @@ function createRoom(store, projectId = 'room', members) {
   store.registerProject({ projectId, title: '日常聊天', members });
 }
 
+test('legacy chat migration preserves receipts, holds stale messages and marks interrupted automatic turns for manual retry', t => {
+  const path = mkdtempSync(join(tmpdir(), 'our-future-chat-migration-'));
+  const file = join(path, 'room.sqlite');
+  let store = new HubStore(file);
+  t.after(() => { store.close(); rmSync(path, { recursive: true, force: true }); });
+  createRoom(store);
+  let chat = new CasualChat(store);
+  const first = chat.post('room', { requestId: 'existing', text: '原版记录' });
+  const stale = chat.post('room', { requestId: 'old-open', text: '旧版待接话' });
+  const claim = chat.claim('room', 'codex', { requestId: 'first-claim', messageId: first.id });
+  const posted = chat.reply('room', 'codex', { requestId: 'first-reply', messageId: first.id, claimToken: claim.claimToken, text: '原版答复' });
+  // Return the isolated fixture to the previous production schema.
+  store.db.exec(`DROP INDEX chat_current_open;
+    ALTER TABLE chat_messages DROP COLUMN recipient;
+    ALTER TABLE chat_messages DROP COLUMN automatic_epoch;
+    ALTER TABLE chat_messages DROP COLUMN claimed_automatically;`);
+  store.close();
+  store = new HubStore(file);
+  chat = new CasualChat(store);
+  assert.deepEqual(chat.list('room').messages[0], posted);
+  assert.equal(chat.list('room').messages[1].awaitingRetry, true);
+  assert.equal(chat.nextOpen('codex'), null);
+  assert.equal(chat.post('room', { requestId: 'old-open', text: '旧版待接话' }).id, stale.id);
+  assert.equal(chat.nextOpen('codex'), null);
+  chat.reopen('room', { messageId: stale.id, requestId: 'continue', claimVersion: stale.claimVersion, recipient: 'codex' });
+  const interrupted = chat.claim('room', 'codex', { requestId: 'auto', messageId: stale.id }, { automatic: true });
+  assert.equal(interrupted.acquired, true);
+  store.close();
+  store = new HubStore(file);
+  chat = new CasualChat(store);
+  const item = chat.list('room').messages[1];
+  assert.equal(item.status, 'failed');
+  assert.match(item.failureReason, /重新接话/);
+  assert.equal(chat.nextOpen('codex'), null);
+  assert.throws(() => chat.reply('room', 'codex', { requestId: 'late', messageId: stale.id,
+    claimToken: interrupted.claimToken, text: '过期答案' }), { code: 'CHAT_CLAIM_LOST' });
+});
+
 test('claim and reply survive restarts, fence stale grants and permit independent turns', t => {
   const path = mkdtempSync(join(tmpdir(), 'our-future-chat-'));
   let store = new HubStore(join(path, 'store.db'));

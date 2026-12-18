@@ -86,7 +86,7 @@ export function EvidenceModal({
 
   return (
     <div
-      className="modal-backdrop"
+      className="modal-backdrop evidence-backdrop"
       role="presentation"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
@@ -107,11 +107,8 @@ export function EvidenceModal({
             <FileText size={18} aria-hidden="true" />
             <div>
               <h3 id="evidence-modal-title">{viewer.evidenceRef.name}</h3>
-              <span className="modal-subtitle">
-                后端授权只读证据入口
-                {viewer.evidenceRef.authorizedEndpoint
-                  ? ` · ${viewer.evidenceRef.authorizedEndpoint}`
-                  : ''}
+              <span className="modal-subtitle" title={viewer.evidenceRef.authorizedEndpoint}>
+                证据预览{viewer.evidenceRef.version ? ' · ' + viewer.evidenceRef.version : ''}
               </span>
             </div>
           </div>
@@ -169,8 +166,11 @@ export function EvidenceModal({
                   <ShieldCheck size={14} aria-hidden="true" />
                   <span>后端已授权只读</span>
                 </span>
-                <span>行数：{viewer.payload.lineCount}</span>
-                <span>读取时间：{viewer.payload.fetchedAt}</span>
+                <span>{viewer.payload.lineCount} 行</span>
+                <time title={viewer.payload.fetchedAt} dateTime={viewer.payload.fetchedAt}>
+                  {Number.isFinite(Date.parse(viewer.payload.fetchedAt)) ?
+                    new Date(viewer.payload.fetchedAt).toLocaleString('zh-CN',{hour12:false}) : viewer.payload.fetchedAt} 读取
+                </time>
                 {viewer.payload.downloadEndpoint && (
                   <a
                     className="evidence-download-link"
@@ -184,10 +184,11 @@ export function EvidenceModal({
               </div>
 
               {viewer.payload.sha256 && (
-                <div className="evidence-sha-bar">
-                  <span>SHA-256 校验值</span>
+                <details className="evidence-sha-bar">
+                  <summary>SHA-256 校验值与来源</summary>
                   <code>{viewer.payload.sha256}</code>
-                </div>
+                  {viewer.evidenceRef.authorizedEndpoint && <code>{viewer.evidenceRef.authorizedEndpoint}</code>}
+                </details>
               )}
 
               {documentFormat ? (

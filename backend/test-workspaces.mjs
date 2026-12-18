@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,8 +8,8 @@ import { startHub } from './server.mjs';
 import { HubStore } from './store.mjs';
 import { ProjectConnections } from './workbench.mjs';
 
-const operatorToken = randomUUID();
-const assistantToken = randomUUID();
+const operatorToken = 'workspace-test-operator';
+const assistantToken = 'workspace-test-assistant';
 
 test('imports existing directories once and reuses a workspace without changing its directory or project scopes', async t => {
   const temp = await mkdtemp(join(tmpdir(), 'of-workspaces-'));

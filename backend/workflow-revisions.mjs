@@ -1,4 +1,6 @@
 import { HubError } from './store.mjs';
+import { sessionSettings } from './workflow-sessions.mjs';
+import { stageModelSettings } from './workflow-models.mjs';
 
 export const WORKFLOW_REVISION_SCHEMA = `
   CREATE TABLE IF NOT EXISTS execution_workflow_revisions (
@@ -54,6 +56,7 @@ export function reviseCompletedWorkflow(store, execution, projectId, taskId, bod
     const time = new Date().toISOString();
     const revision = execution.startWorkflow(task, {
       roles: state.roles,
+      ...sessionSettings(state), ...stageModelSettings(state),
       autoFinalize: state.autoFinalizeEnabled === true,
       evidenceIds: [artifactVersion],
       operatorInput: body.note.trim(),

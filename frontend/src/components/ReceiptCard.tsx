@@ -80,7 +80,7 @@ export function ReceiptCard({ detail, receipt, preview, openDelivery = false, ta
   return <section className="receipt-card" aria-label="交接回执详情">
     {!preview && <ReceiptOverview receipt={stageReceipt} decision={decision} />}
     {canDecide && onOpenDecision && <button className="ink-button receipt-decision" type="button"
-      onClick={() => decision?.pending === 'handoff' ? onOpenDecision(preview?.receiptId ?? receipt.receiptId) : onOpenDecision()}>需要操作者确认 · 去回复指示</button>}
+      onClick={() => decision?.pending === 'handoff' ? onOpenDecision(preview?.receiptId ?? receipt.receiptId) : onOpenDecision()}>需要用户拍板 · 去回复指示</button>}
     <details className="receipt-delivery" data-testid="receipt-delivery" open={openDelivery || undefined}>
       <summary>成果与验收</summary>
       <div className="receipt-delivery-body">

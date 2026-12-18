@@ -1,0 +1,182 @@
+/* Project and task settings share one top-layer dialog, independent of the drawer width. */
+dialog.wb-dialog {
+  --wb-gutter: clamp(14px, 3.2vw, 26px);
+  --wb-soft: #f6f7fc;
+  --wb-line: #e4e7f1;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  width: min(640px, calc(100vw - 28px));
+  min-width: 0;
+  max-width: none;
+  max-height: min(900px, calc(100dvh - 44px));
+  background: #fff;
+  color: var(--ink-primary, #222944);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.55;
+  border: 1px solid #e2e6f4;
+  border-radius: 20px;
+  box-shadow: 0 24px 90px #161d4930, 0 6px 20px #161d4910;
+  overflow: hidden;
+}
+dialog.wb-dialog[data-wide=true] { width: min(784px, calc(100vw - 28px)); }
+dialog.wb-dialog[open] { display: flex; flex-direction: column; }
+dialog.wb-dialog::backdrop { background: #1820425c; backdrop-filter: blur(2px); }
+dialog.wb-dialog dialog.wb-dialog::backdrop { background: #18204242; }
+.wb-dialog .wb-dialog-top {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 13px;
+  padding: 18px var(--wb-gutter);
+  background: #fff;
+  border-bottom: 1px solid var(--wb-line);
+}
+.wb-dialog-top > div { min-width: 0; flex: 1; }
+.wb-dialog .wb-dialog-top h2 { margin: 0; font-size: 19px; line-height: 1.4; color: inherit; font-weight: 700; }
+.wb-dialog .wb-dialog-top p {
+  margin: 3px 0 0;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-dialog .wb-dialog-symbol, .wb-dialog button.wb-dialog-close {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 12px;
+  background: var(--tint, #eef0ff);
+  color: var(--accent, #5254c0);
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+}
+.wb-dialog button.wb-dialog-close { background: transparent; color: #626b8b; width: 34px; height: 34px; }
+.wb-dialog button.wb-dialog-close:hover { background: var(--wb-soft); }
+.wb-dialog > .wb-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 19px var(--wb-gutter) 21px;
+  scroll-padding-block: 10px 78px;
+  overflow-wrap: anywhere;
+}
+.wb-dialog > .wb-dialog-body:has(> .wb-permission-edit, > form.inline-create-form) { padding-bottom: 0; }
+.wb-dialog :is(button, select, input, textarea, summary):focus-visible,
+.wb-level-switch button:focus-visible, .wb-connections-trigger:focus-visible {
+  outline: 3px solid #979aef;
+  outline-offset: 2px;
+}
+.ide-sidebar .wb-dialog .inline-create-form {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  display: grid;
+  gap: 15px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: visible;
+  min-width: 0;
+  max-height: none;
+  font-size: 14px;
+}
+.ide-sidebar .wb-dialog .inline-create-form > * { min-width: 0; }
+.wb-dialog .wb-dialog-body :is(input:not([type=radio], [type=checkbox], [type=file]), select, textarea) {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #d9deed;
+  background: #fff;
+  padding: 9px 11px;
+  border-radius: 9px;
+  font-size: 14px;
+  color: inherit;
+}
+.wb-dialog .wb-dialog-body :is(input, select, textarea):disabled { background: #f4f5f9; color: #636b83; }
+.wb-dialog :is(input[type=checkbox], input[type=radio]) { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+.wb-dialog .inline-create-form :is(legend, .compact-select-field > span, .project-workspace-field label > span) {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.wb-dialog .inline-create-form .compact-select-field { display: grid; gap: 6px; }
+.wb-dialog .inline-create-form .form-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.wb-dialog .inline-create-form .task-launch-members, .wb-dialog .create-workflow-roles {
+  padding: 10px 14px 14px;
+  gap: 8px 16px;
+  font-size: 13px;
+  border-radius: 12px;
+  border-color: var(--wb-line);
+  min-width: 0;
+}
+.wb-dialog .inline-create-form .task-launch-members label { gap: 7px; min-height: 26px; }
+.wb-dialog .create-workflow-roles { grid-template-columns: repeat(auto-fit, minmax(min(100%, 198px), 1fr)); }
+.wb-dialog .task-create-form .creation-models { padding: 11px 14px; border-radius: 11px; background: var(--wb-soft); }
+.wb-dialog .task-create-form .creation-models > summary { font-size: 14px; color: var(--ink-primary); }
+.wb-dialog .inline-create-form .member-pick-row { flex-wrap: wrap; gap: 9px; font-size: 14px; }
+.wb-dialog .inline-create-form .member-pick-chip { padding: 7px 10px; gap: 6px; border-radius: 9px; font-size: 13px; }
+.wb-dialog .inline-create-form .project-workspace-field { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 6px 12px; }
+.wb-dialog .inline-create-form .project-workspace-field > :not(label, button) { grid-column: 1 / -1; }
+.wb-dialog .project-workspace-field label { display: grid; gap: 5px; }
+.wb-dialog .wb-workspace-link { min-height: 38px; }
+.wb-dialog .workspace-manager .workspace-manager-list { max-height: none; overflow: visible; }
+.wb-dialog .workspace-directory { font-size: 13px; overflow-wrap: anywhere; color: var(--ink-secondary); }
+.wb-dialog .wb-project-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.wb-dialog .wb-project-tags .editable-tag-pill { font-size: 14px; padding: 5px 9px; border-radius: 9px; }
+.wb-dialog .tag-adder-form { display: flex; gap: 12px; }
+.wb-dialog .wb-dialog-body :is(.ink-button, .subtle-button, .ghost-mini-btn, .workspace-browse-btn) {
+  min-height: 34px;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 13px;
+  border-radius: 9px;
+}
+.wb-dialog .wb-dialog-body :is(.subtle-button, .workspace-browse-btn, .ghost-mini-btn) {
+  background: #fff;
+  color: #464e70;
+  border: 1px solid #dce0f0;
+}
+.wb-dialog .wb-dialog-body :is(.subtle-button, .workspace-browse-btn, .ghost-mini-btn):hover:enabled {
+  border-color: #b4baf4;
+  color: var(--accent);
+  background: #f6f7ff;
+}
+.wb-dialog .wb-dialog-body :is(.creation-actions, .wb-settings-actions) {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 15px 0 18px;
+  background: #fff;
+  border-top: 1px solid var(--wb-line);
+  box-shadow: 0 -5px 12px #ffffffed;
+}
+.wb-dialog .wb-dialog-body :is(.creation-actions, .wb-settings-actions) button {
+  flex: none;
+  margin: 0;
+  min-height: 39px;
+  width: auto;
+  padding-inline: 19px;
+  font-size: 14px;
+}
+.wb-dialog .creation-actions .ink-button { order: 1; }
+@media (max-width: 530px), (max-height: 540px) {
+  dialog.wb-dialog { max-height: calc(100dvh - 16px); border-radius: 15px; }
+  .wb-dialog .wb-dialog-top { padding-block: 12px; gap: 9px; }
+  .wb-dialog .wb-dialog-top h2 { font-size: 17px; }
+  .wb-dialog .wb-dialog-body { padding-top: 14px; }
+  .wb-dialog .wb-dialog-body :is(.creation-actions, .wb-settings-actions) { padding-block: 10px; gap: 8px; }
+  .wb-dialog .wb-dialog-body :is(.creation-actions, .wb-settings-actions) button { font-size: 13px; padding-inline: 12px; }
+}
+@media (max-width: 480px) {
+  .wb-dialog .inline-create-form .form-two-col { grid-template-columns: minmax(0,1fr); gap: 12px; }
+}

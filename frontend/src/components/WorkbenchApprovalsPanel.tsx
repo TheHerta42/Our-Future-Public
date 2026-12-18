@@ -78,7 +78,8 @@ export function WorkbenchApprovalsPanel({ approvals, error, onRefresh, onDecide 
       <ul className="approval-list">
         {approvals.map((approval) => {
           const title = approvalTitle(approval);
-          const member = getMemberProfile(approval.member).name;
+          const member = approval.member === 'gemini-edge' ? 'Gemini · 账号一' :
+            approval.member === 'gemini-chrome' ? 'Gemini · 账号二' : getMemberProfile(approval.member).name;
           const singleOperation = approval.action === 'terminal_command' || approval.action === 'browser_page' || approval.action === 'external_write';
           const disabled = !!error || busy.includes(approval.id) || failures.some(failure => failure.id === approval.id && failure.retryable);
           return <li key={approval.id}>

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>服务与升级 · 工作台</title>
+  <link rel="stylesheet" href="/service.css">
+  <script src="/service.js" defer></script>
+</head>
+<body>
+<main>
+  <nav><a href="/?source=hub">‹ 返回协作控制台</a><span id="profile">本机工作台</span></nav>
+  <section>
+    <header><div class="glyph" aria-hidden="true"><i></i><i></i><i></i></div><div><h1>服务与升级</h1>
+      <p id="summary" role="status">正在核对本机服务…</p></div></header>
+    <dl>
+      <div><dt>网页版本</dt><dd>中转站版 3.1.0</dd></div>
+      <div><dt>运行中的后端</dt><dd id="edition">检查中</dd></div>
+      <div><dt>当前执行</dt><dd id="busy">检查中</dd></div>
+      <div><dt>总策划讨论</dt><dd id="feature">检查中</dd></div>
+    </dl>
+    <p id="guide">网页和后端分开更新。只刷新页面无法启用新的后端功能。</p>
+    <aside id="confirm" hidden>
+      <strong>确定停止这台电脑上的工作台服务？</strong>
+      <p>所有已打开的工作台页面都会断开。请先保存未发送的输入，确认没有正在执行的交办和聊天。停止服务不会重发或结束历史批次。</p>
+      <label><input type="checkbox" id="ack"> 我已核对在办情况，可以停止服务</label>
+    </aside>
+    <footer><button id="refresh">重新检查</button><button id="stop" disabled>停止服务</button></footer>
+  </section>
+  <p class="hint">只想收起工作台时，关掉网页就好。单击右下角托盘里的三色图标，或双击桌面「主工作台」即可回来。图标也可能在「显示隐藏的图标」里。</p>
+</main>
+</body>
+</html>

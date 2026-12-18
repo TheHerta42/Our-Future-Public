@@ -146,14 +146,14 @@ test('changing a member model preserves running and finished attempts, queued ov
   const failed = send('codex', { requestedModel: 'once' });
   const queued = send('codex');
   const pinned = send('codex', { requestedModel: null });
-  const deepseekHandoffId = send('deepseek');
+  const fish = send('deepseek');
   const first = execution.reserveDispatch({ handoffId: failed });
   assert.equal(first.requestedModel, 'once');
   change('new');
   assert.equal(get(failed), 'once');
   assert.equal(get(queued), 'new');
   assert.equal(get(pinned), null);
-  assert.equal(store.handoff(projectId, 'deepseek', deepseekHandoffId).requestedModel, modelMap.deepseek);
+  assert.equal(store.handoff(projectId, 'deepseek', fish).requestedModel, modelMap.deepseek);
   execution.markDispatchFailed(first.runId, 'provider_quota_exhausted');
   assert.equal(store.getTask(projectId, taskId).dispatch.detail, 'provider_quota_exhausted');
   assert.equal(execution.reserveDispatch({ handoffId: failed }), null);

@@ -6,13 +6,13 @@ import { getDesktopBridge, sendDesktopNotification } from '../utils/desktopBridg
 const isBackground = () => document.hidden || !document.hasFocus();
 
 export function useWorkbenchNotices(adapter: HubDataAdapter, projectId: string | null, taskId: string | null,
-  approvals: WorkbenchApproval[] | null, refreshOffscreenTask: () => void) {
+  approvals: WorkbenchApproval[] | null, refreshOffscreenTask: () => void, subscribe = true) {
   const [unsupported, setUnsupported] = useState<HubDataAdapter | null>(null);
   const selection = useRef({ projectId, taskId });
   useEffect(() => { selection.current = { projectId, taskId }; }, [projectId, taskId]);
 
   useEffect(() => {
-    if (!adapter.watchOperatorNotices) return;
+    if (!subscribe || !adapter.watchOperatorNotices) return;
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = adapter.watchOperatorNotices((notice) => {
       const current = selection.current;
@@ -42,7 +42,7 @@ export function useWorkbenchNotices(adapter: HubDataAdapter, projectId: string |
       clearTimeout(refreshTimer);
       unsubscribe();
     };
-  }, [adapter, refreshOffscreenTask]);
+  }, [adapter, refreshOffscreenTask, subscribe]);
 
   const approvalNotices = useRef({ adapter, announced: new Map<string, number>() });
   useEffect(() => {

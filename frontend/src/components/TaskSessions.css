@@ -1,0 +1,26 @@
+.task-session-scroll {
+  max-height: min(32vh, 320px);
+  overflow: auto;
+  padding-inline-end: 5px;
+}
+.task-session-scroll .task-session-row {
+  padding-block: 4px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.task-session-role {
+  font-size: 12px;
+  color: var(--ink);
+}
+.task-session-pressure {
+  font-size: 11px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.task-session-scroll code {
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 670px) {
+  .task-session-scroll .task-session-row { grid-template-columns: minmax(0, 1fr) max-content; }
+  .task-session-scroll .task-session-identity { grid-row: 2; grid-column: 1 / -1; }
+}

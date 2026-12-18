@@ -1,0 +1,6 @@
+.wb-readback{display:grid;gap:7px;min-width:0;grid-template-columns:minmax(0,1fr);background:#f5f7fc;border-radius:12px;color:#465574;font-size:13px;padding:12px;line-height:1.6}
+.wb-readback>div{display:flex;gap:7px;flex-wrap:wrap}
+.wb-readback>p{max-height:230px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:#fff;color:#29304e;border-radius:9px;margin:0}
+.wb-readback strong{color:#242d51}
+.wb-readback button{min-height:32px;color:#4b53ad;background:#fff;border:1px solid #ccd4ec;border-radius:9px;cursor:pointer;padding:4px 10px}
+.wb-readback button:disabled{cursor:wait;opacity:.7}

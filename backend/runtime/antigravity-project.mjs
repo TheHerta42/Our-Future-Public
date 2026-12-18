@@ -4,11 +4,11 @@ import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HUB_RECEIPT_TOOLS, HUB_PERMISSION_TOOLS } from './deepseek-native-plugin/hub-tool-names.js';
+import { GEMINI_TASK_TOOLS, HUB_RECEIPT_TOOLS, HUB_PERMISSION_TOOLS } from './deepseek-native-plugin/hub-tool-names.js';
 
 export const antigravityProjectsDir = join(homedir(), '.gemini', 'config', 'projects');
 export const antigravityProjectId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-export const antigravityHubTools = Object.freeze([...HUB_RECEIPT_TOOLS, ...HUB_PERMISSION_TOOLS]);
+export const antigravityHubTools = Object.freeze(['request_collaboration', ...HUB_RECEIPT_TOOLS, ...HUB_PERMISSION_TOOLS, ...GEMINI_TASK_TOOLS]);
 const defaultMcpServerName = 'our-future-hub';
 const mcpServerIdentifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const directoryKey = path => process.platform === 'win32' ? path.toLowerCase() : path;

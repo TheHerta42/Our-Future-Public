@@ -1,0 +1,17 @@
+<Project>
+  <PropertyGroup>
+    <WorkBuddyUiaAssembly>$(BaseIntermediateOutputPath)WorkBuddy.Windows.UIAutomation.dll</WorkBuddyUiaAssembly>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="WorkBuddy.Windows.UIAutomation">
+      <HintPath>$(WorkBuddyUiaAssembly)</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="ImportWorkBuddyUia" BeforeTargets="ResolveAssemblyReferences"
+          Inputs="$(MSBuildThisFileDirectory)Import-WindowsUia.ps1;$(WINDIR)\System32\UIAutomationCore.dll"
+          Outputs="$(WorkBuddyUiaAssembly)">
+    <MakeDir Directories="$(BaseIntermediateOutputPath)" />
+    <Exec Command="&quot;$(WINDIR)\System32\WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)Import-WindowsUia.ps1&quot; -Output &quot;$(WorkBuddyUiaAssembly)&quot;" />
+  </Target>
+</Project>

@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { ASSISTANTS, HubError } from './store.mjs';
+import { ASSISTANTS, ASSISTANT_NAMES, HubError } from './store.mjs';
 import { directoryKey } from './runtime/deepseek-native-plugin/directory-grants.js';
-import { canonicalLocalDirectory } from './workspaces.mjs';
+import { canonicalLocalDirectory, directoryStillMatches } from './workspaces.mjs';
 
 const LINK_STATES = new Set(['linked', 'session_ready', 'requested', 'manual', 'unavailable', 'authorization_required']);
 const SCOPED_HUB_TOOLS = new Set(['claim_next', 'read_context', 'read_evidence', 'submit_evidence', 'finish', 'checkpoint',
-  'list_reference_files', 'read_reference_file', 'read_project_file', 'apply_project_patch', 'run_project_test']);
+  'list_reference_files', 'read_reference_file', 'read_project_file', 'apply_project_patch', 'edit_project_text', 'run_project_test']);
 
 export class ProjectConnections {
   constructor(store, { adapters = {}, directoryGrants = {}, runnableMembers = [], nativeRequiredMembers = [], workspaceRoutes = {}, workspaces, signal } = {}) {
@@ -48,16 +48,20 @@ export class ProjectConnections {
   view(projectId) {
     this.store.requireProject(projectId, 'user');
     const binding = this.binding(projectId);
+    const members = new Set(this.store.projectMembers(projectId).filter(m=>!this.store.isExcluded(projectId,m)));
     const rows = this.store.db.prepare('SELECT * FROM project_app_connections WHERE project_id=?').all(projectId);
     return {
       projectId,
       directory: binding?.directory ?? null,
-      apps: ASSISTANTS.map(member => {
+      apps: ASSISTANTS.filter(member => member !== 'gemini' || this.runnable.has(member)).map(member => {
         const row = rows.find(link => link.member === member);
         const state = row?.state ?? 'unbound';
         const nativeProjectId = row?.native_project_id ?? null;
         return { member, state, detail: row?.detail ?? null, nativeProjectId,
-          runnable: Boolean(binding && this.memberRunnable(member, row)) };
+          ...(binding && this.adapters[member]?.canConnectDirect?.(binding.directory) && { directAvailable: true }),
+          runnable: Boolean(binding && members.has(member) && this.memberRunnable(member, row) &&
+            !(member==='antigravity' && state==='session_ready' && this.nativeRequired.has(member) &&
+              !this.adapters[member]?.canConnectDirect?.(binding.directory))) };
       }),
     };
   }
@@ -68,10 +72,12 @@ export class ProjectConnections {
     const link = this.nativeRequired.has(job.recipient) ? this.store.db.prepare(`
       SELECT state,native_project_id FROM project_app_connections WHERE project_id=? AND member=?`
     ).get(job.project_id, job.recipient) : null;
-    return this.memberRunnable(job.recipient, link);
+    return this.memberRunnable(job.recipient, link) &&
+      !(job.recipient === 'antigravity' && link?.state === 'session_ready' &&
+        !this.adapters.antigravity?.canConnectDirect?.(binding.directory));
   }
 
-  async associate(projectId, path, { force = false, optional = false } = {}) {
+  async associate(projectId, path, { force = false, optional = false, connect = false, expectedDirectory } = {}) {
     const project = this.store.requireProject(projectId, 'user', { active: true });
     if (this.pending.has(projectId)) {
       if (optional) return this.pending.get(projectId);
@@ -79,7 +85,10 @@ export class ProjectConnections {
     }
     const workspace = this.store.projectWorkspace(projectId);
     const directory = path ?? workspace?.directory ?? this.binding(projectId)?.directory ?? project.workspace_label;
-    const operation = this.link(project, directory, { force, optional, workspace });
+    if (connect && (expectedDirectory !== (this.binding(projectId)?.directory ?? null) || !path)) {
+      throw new HubError(409, 'PROJECT_DIRECTORY_CHANGED', '项目目录已变化，请核对后再连接。');
+    }
+    const operation = this.link(project, directory, { force, optional, workspace, connect });
     this.pending.set(projectId, operation);
     try { return await operation; } finally { this.pending.delete(projectId); }
   }
@@ -88,11 +97,11 @@ export class ProjectConnections {
     await Promise.allSettled([...this.pending.values()]);
   }
 
-  async refreshWorkspaceRoutes(projectId) {
+  async refreshWorkspaceRoutes(projectId, include = () => true) {
     const project = this.store.requireProject(projectId, 'user');
     const binding = this.binding(projectId);
     if (!binding || project.archived_at || this.signal?.aborted) return;
-    const selected = this.view(projectId).apps.filter(({ member }) => this.workspaceRoutes[member]?.(binding.directory));
+    const selected = this.view(projectId).apps.filter(({ member }) => !this.store.isExcluded(projectId,member) && include(member) && this.workspaceRoutes[member]?.(binding.directory));
     if (selected.length === 0) return;
     if (this.pending.has(projectId)) {
       await this.pending.get(projectId);
@@ -109,12 +118,92 @@ export class ProjectConnections {
     try { await operation; } finally { this.pending.delete(projectId); }
   }
 
-  async link(project, path, { force, optional, workspace }) {
+  // Called once per batch before creating any handoffs. Association adapters
+  // can open clients or register projects, so opt into read-only probes only.
+  async preflightTeam(projectId, members, { taskId, roles = [], inspectOnly = false } = {}) {
+    const wanted = new Set(members);
+    for(const id of wanted) this.store.requireDispatchAllowed(projectId,id);
+    const project = this.store.requireProject(projectId, 'user', { active: true });
+    const binding = this.binding(projectId);
+    if (!binding) throw new HubError(409, 'PROJECT_RUNTIME_UNAVAILABLE', '请先在「助手项目关联」选择本机项目目录。');
+    const directory = binding.directory;
+    const changed = () => new HubError(409, 'PROJECT_DIRECTORY_CHANGED',
+      '项目目录或助手关联已变化，本次未派发。请刷新「助手项目关联」核对后再启动。');
+    const available = () => {
+      if (this.signal?.aborted) throw new HubError(503, 'HUB_SHUTTING_DOWN', '工作台正在关闭，本次未派发。');
+      if (this.pending.has(projectId)) throw new HubError(409, 'PROJECT_LINK_BUSY', '项目关联正在核对，完成后再启动协作。');
+      const current = this.binding(projectId);
+      if (current?.directory !== directory || current.after_handoff !== binding.after_handoff) throw changed();
+    };
+    available();
+    if (!inspectOnly) await this.refreshWorkspaceRoutes(projectId, member => wanted.has(member) && !this.adapters[member]?.preflightTeam);
+    available();
+    const selected = () => this.view(projectId).apps.filter(app => wanted.has(app.member));
+    const apps = selected();
+    const verified = [];
+    const operation = (async () => {
+      if (!await directoryStillMatches(directory)) throw changed();
+      for (const app of apps) {
+        const { member } = app;
+        const probe = this.adapters[member]?.preflightTeam;
+        if (!probe) continue;
+        const name = ASSISTANT_NAMES[member];
+        const conflict = () => new HubError(409, 'TEAM_PROJECT_MISMATCH',
+          name + '的原生项目与已有岗位会话或登记目录不一致。请在「助手项目关联」核对原目录和原项目，或新建事项。本次未切换会话或派发。');
+        let expected = app.nativeProjectId ?? (app.state === 'session_ready' ? null : undefined);
+        for (const { member: owner, sessionScope } of roles) {
+          if (!taskId || owner !== member || !sessionScope) continue;
+          const prior = this.store.db.prepare(`SELECT workspace_dir,native_project_id,provider FROM execution_task_sessions
+            WHERE project_id=? AND task_id=? AND member=? AND session_scope=?`).get(projectId, taskId, member, sessionScope);
+          if (!prior) continue;
+          if (typeof prior.workspace_dir !== 'string' || directoryKey(prior.workspace_dir) !== directoryKey(directory) ||
+              (member === 'codex' && prior.provider !== 'codex-app-server') ||
+              (expected !== undefined && expected !== prior.native_project_id)) throw conflict();
+          expected = prior.native_project_id;
+        }
+
+        let observed;
+        try {
+          observed = await probe({ projectId, workspaceDir: directory, title: project.title, signal: this.signal,
+            nativeProjectId: expected, standalone: expected === null });
+        } catch { /* Adapter exceptions can contain private launch arguments. */ }
+        if (this.signal?.aborted) throw new HubError(503, 'HUB_SHUTTING_DOWN', '工作台正在关闭，本次未派发。');
+        const linked = observed?.state === 'linked' && typeof observed.nativeProjectId === 'string' && !!observed.nativeProjectId.trim();
+        const standalone = observed?.state === 'session_ready' && expected === null;
+        if (!linked && !standalone) {
+          const detail = observed?.detail || '无法确认客户端、项目目录或授权状态。';
+          throw new HubError(409, 'TEAM_PROJECT_UNAVAILABLE',
+            name + '未通过派发前核对。' + detail + ' 请在「助手项目关联」重新核对后再启动。本次未派发。');
+        }
+        if (expected !== undefined && expected !== (observed.nativeProjectId ?? null)) throw conflict();
+        if (app.state !== observed.state || app.nativeProjectId !== (observed.nativeProjectId ?? null)) {
+          verified.push({ member, observed });
+        }
+      }
+      if (!await directoryStillMatches(directory)) throw changed();
+    })();
+    this.pending.set(projectId, operation);
+    try { await operation; } finally { this.pending.delete(projectId); }
+    available();
+    if (JSON.stringify(selected()) !== JSON.stringify(apps)) throw changed();
+    if (!inspectOnly) for (const { member, observed } of verified) this.saveApp(projectId, member, observed);
+    const snapshot = JSON.stringify(selected());
+    // Recheck immediately after any asynchronous model probes, before commit.
+    return () => {
+      available();
+      if (JSON.stringify(selected()) !== snapshot) throw changed();
+    };
+  }
+
+  async link(project, path, { force, optional, workspace, connect }) {
     const projectId = project.project_id;
     const directory = await canonicalLocalDirectory(path);
     if (!directory) {
       if (optional) return this.view(projectId);
       throw new HubError(400, 'PROJECT_DIRECTORY_REQUIRED', '请选择一个已经存在的绝对项目目录。');
+    }
+    if (connect && directoryKey(path) !== directoryKey(directory)) {
+      throw new HubError(409, 'PROJECT_DIRECTORY_CHANGED', '文件夹实际指向其他位置。请直接选择目标目录后再连接。');
     }
     if (workspace && directoryKey(path) === workspace.directory_key && directoryKey(directory) !== workspace.directory_key) {
       if (optional) return this.view(projectId);
@@ -136,18 +225,59 @@ export class ProjectConnections {
       this.workspaces?.rememberProjectDirectory(project, directory);
     }
 
-    for (const { member, state, nativeProjectId } of this.view(projectId).apps) {
-      if (this.signal?.aborted) break;
-      if (state === 'linked' && !(force && (!nativeProjectId ||
-        await this.adapters[member]?.shouldRefresh?.({ projectId, nativeProjectId, workspaceDir: directory })))) continue;
-      if (state !== 'unbound' && !force) continue;
-      await this.linkApp(project, member, directory);
+    const members = new Set(this.store.projectMembers(projectId).filter(m=>!this.store.isExcluded(projectId,m)));
+    const apps = this.view(projectId).apps.filter(app => members.has(app.member));
+    if (connect) {
+      // Directory binding and individual authorizations are separate. Failure
+      // of one desktop client must not discard the new project or its peers.
+      await Promise.all(apps.map(app => this.connectApp(project, directory, app)));
+    } else {
+      for (const { member, state, nativeProjectId } of apps) {
+        if (this.signal?.aborted) break;
+        if (state === 'linked' && !(force && (!nativeProjectId ||
+          await this.adapters[member]?.shouldRefresh?.({ projectId, nativeProjectId, workspaceDir: directory })))) continue;
+        if (state !== 'unbound' && !force) continue;
+        await this.linkApp(project, member, directory, { direct: state === 'session_ready' });
+      }
     }
     return this.view(projectId);
   }
 
-  async linkApp(project, member, directory) {
-    const open = this.adapters[member];
+  async connectApp(project, directory, {member, state, nativeProjectId, directAvailable}) {
+    const projectId = project.project_id;
+    const params = { projectId, nativeProjectId, workspaceDir:directory, signal:this.signal };
+    const grant = this.directoryGrants[member];
+    const app = this.adapters[member];
+    const stillHere = async () => !this.signal?.aborted && this.binding(projectId)?.directory === directory &&
+      await directoryStillMatches(directory) && !this.store.requireProject(projectId, 'user').archived_at;
+    try {
+      if (!await stillHere()) return;
+      if (state === 'linked' && nativeProjectId && !(await app?.shouldRefresh?.(params))) return;
+      const direct = Boolean(directAvailable && state !== 'linked' && app?.connectDirect);
+      // Codex and Antigravity check the exact directory before opening any native
+      // project. DeepSeek first asks its bridge whether it actually needs a grant.
+      if (grant && (this.nativeRequired.has(member) || state === 'authorization_required')) {
+        const result = await grant(params);
+        if (result?.state !== 'granted' || result.directory !== directory) throw new Error('grant');
+      }
+      if (!await stillHere()) return;
+      const observed = await this.linkApp(project,member,directory,{direct});
+      if (!this.nativeRequired.has(member) && state !== 'authorization_required' && grant &&
+          observed?.state === 'authorization_required' && await stillHere()) {
+        const result = await grant(params);
+        if (result?.state !== 'granted' || result.directory !== directory) throw new Error('grant');
+        if (await stillHere()) await this.linkApp(project,member,directory);
+      }
+    } catch {
+      if (!this.signal?.aborted && this.binding(projectId)?.directory === directory) {
+        this.saveApp(projectId,member,{state:'authorization_required', detail:'未能确认此目录的授权。请检查客户端和文件夹后再连接。'});
+      }
+    }
+  }
+
+  async linkApp(project, member, directory, { direct = false } = {}) {
+    const adapter = this.adapters[member];
+    const open = direct && adapter?.canConnectDirect?.(directory) ? adapter.connectDirect : adapter;
     let result = { state: 'manual', detail: '在原生客户端添加这个目录，再返回此处核对。' };
     if (open) {
       try { result = await open({ projectId: project.project_id, title: project.title, workspaceDir: directory, signal: this.signal }); }
@@ -158,6 +288,7 @@ export class ProjectConnections {
       }
     }
     if (!this.signal?.aborted) this.saveApp(project.project_id, member, result);
+    return result;
   }
 
   async grantDirectory(projectId, member, expectedDirectory) {
@@ -199,7 +330,8 @@ export class ProjectConnections {
     if (this.pending.has(projectId)) throw new HubError(409, 'PROJECT_LINK_BUSY', '项目关联正在处理。');
     const binding = this.binding(projectId);
     if (!binding) throw new HubError(409, 'PROJECT_DIRECTORY_REQUIRED', '先关联本机目录。');
-    const operation = this.linkApp(project, member, binding.directory).then(() => this.view(projectId));
+    const direct = this.view(projectId).apps.some(app => app.member===member && app.state==='session_ready');
+    const operation = this.linkApp(project, member, binding.directory, {direct}).then(() => this.view(projectId));
     this.pending.set(projectId, operation);
     try {
       return await operation;

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { HubAdapterError } from '../api/hubAdapter';
-import { getMemberProfile, WORKFLOW_STAGES } from '../constants/members';
-import type { TaskControlRequest, TaskSummary, WorkflowInfo } from '../types/hub';
+import { getMemberProfile, isWorkBuddyMember, WORKFLOW_STAGES } from '../constants/members';
+import type { AssistantMemberId, TaskControlRequest, TaskSummary, WorkflowInfo } from '../types/hub';
 import { ExecutorHandoffConfirmation, readExecutorHandoff } from './TaskExecutionPermissions';
 
 type DecisionAction = 'resume' | 'return_to_execute';
@@ -9,15 +9,17 @@ type DecisionAction = 'resume' | 'return_to_execute';
 interface WorkflowDecisionProps {
   task: TaskSummary;
   workflow: WorkflowInfo;
+  members?: AssistantMemberId[];
   onControl?: (request: TaskControlRequest) => Promise<void>;
   onRefresh: () => void;
 }
 
-export function WorkflowDecision({ task, workflow, onControl, onRefresh }: WorkflowDecisionProps) {
+export function WorkflowDecision({ task, workflow, members = [], onControl, onRefresh }: WorkflowDecisionProps) {
   const noteId = useId();
   const replacementId = useId();
   const [note, setNote] = useState('');
   const [selectedReplacement, setSelectedReplacement] = useState('');
+  const [recipient, setRecipient] = useState<AssistantMemberId | ''>('');
   const [feedback, setFeedback] = useState<{ busy?: boolean; error?: string; message?: string }>({});
   const [confirmation, setConfirmation] = useState<ReturnType<typeof readExecutorHandoff>>(null);
   const pending = useRef<TaskControlRequest | null>(null);
@@ -36,14 +38,18 @@ export function WorkflowDecision({ task, workflow, onControl, onRefresh }: Workf
     workflow.status !== 'needs_review' || !step || !stage || (!canResume && !canReturn)) return null;
 
   const stageName = stage.label;
-  const candidates = canReturn ? task.workflowDecisionQueuedHandoffs ?? [] : [];
+  const candidates = canReturn && (!recipient || recipient === workflow.roles.execute) ? task.workflowDecisionQueuedHandoffs ?? [] : [];
   const selected = candidates.find(candidate => candidate.handoffId === selectedReplacement);
-  const currentOwner = getMemberProfile(workflow.roles[step]).name;
-  const executeOwner = getMemberProfile(workflow.roles.execute).name;
+  const currentOwner = getMemberProfile(recipient || workflow.roles[step]).name;
+  const executeOwner = getMemberProfile(recipient || workflow.roles.execute).name;
   const disabled = Boolean(feedback.busy || feedback.message);
+  const unavailable = (action: DecisionAction) => {
+    const target = recipient || workflow.roles[action === 'resume' ? step : 'execute'];
+    return isWorkBuddyMember(target) && !members.includes(target);
+  };
 
   async function submit(action: DecisionAction, choice?: TaskControlRequest['executionPermissionHandoff']) {
-    if (!onControl || task.revision === undefined || inFlight.current || disabled) return;
+    if (!onControl || task.revision === undefined || inFlight.current || disabled || unavailable(action)) return;
     const text = note.trim() || undefined;
     const replaceHandoffId = action === 'return_to_execute' ? selected?.handoffId : undefined;
     let request = pending.current;
@@ -54,7 +60,8 @@ export function WorkflowDecision({ task, workflow, onControl, onRefresh }: Workf
       onRefresh();
       return;
     }
-    if (!request || request.action !== action || request.note !== text || request.replaceHandoffId !== replaceHandoffId ||
+    if (!request || request.action !== action || request.note !== text || request.recipient !== (recipient || undefined) ||
+      request.replaceHandoffId !== replaceHandoffId ||
       request.expectedVersion !== task.currentVersion || request.expectedRevision !== task.revision) {
       request = {
         projectId: task.projectId,
@@ -62,6 +69,8 @@ export function WorkflowDecision({ task, workflow, onControl, onRefresh }: Workf
         action,
         note: text,
         replaceHandoffId,
+        ...(workflow.waitingReceiptId && { receiptId: workflow.waitingReceiptId, workflowId: workflow.workflowId }),
+        ...(recipient && { recipient }),
         expectedVersion: task.currentVersion,
         expectedRevision: task.revision,
         requestId: globalThis.crypto?.randomUUID?.() ?? `decision-${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -88,7 +97,7 @@ export function WorkflowDecision({ task, workflow, onControl, onRefresh }: Workf
       } else if (error instanceof HubAdapterError && error.status === 409) {
         pending.current = null;
         setConfirmation(null);
-        setFeedback({ error: '事项状态已变化。请核对最新状态后再提交。' });
+        setFeedback({ error: error.serverCode === 'workflow_writer_stopping' ? error.message : '事项状态已变化。请核对最新状态后再提交。' });
         onRefresh();
       } else {
         setFeedback({ error: error instanceof Error ? error.message : '尚未确认这次决定。' });
@@ -108,6 +117,17 @@ export function WorkflowDecision({ task, workflow, onControl, onRefresh }: Workf
           {canReturn && `退回后，由${executeOwner}重新执行，相关报告一并交接。`}
         </span>
       </div>
+      {workflow.waitingReceiptId && (members.length > 1 || members.length > 0 && (unavailable('resume') || unavailable('return_to_execute'))) && <label className="workflow-decision-field">
+        下一棒负责人
+        <select value={recipient} disabled={disabled || Boolean(confirmation)} onChange={event => {
+          setRecipient(members.find(member => member === event.target.value) ?? '');
+          setSelectedReplacement('');
+        }}>
+          <option value="">沿用该岗位负责人</option>
+          {isWorkBuddyMember(recipient) && !members.includes(recipient) && <option value={recipient} disabled>{getMemberProfile(recipient).name}（当前不可派）</option>}
+          {members.map(member => <option key={member} value={member}>{getMemberProfile(member).name}</option>)}
+        </select>
+      </label>}
       <label className="workflow-decision-field" htmlFor={noteId}>
         留言（选填）
         <textarea id={noteId} rows={2} maxLength={2000} value={note} disabled={disabled || Boolean(confirmation)}
@@ -128,14 +148,14 @@ export function WorkflowDecision({ task, workflow, onControl, onRefresh }: Workf
         </label>
       )}
       <div className="workflow-decision-actions">
-        {canResume && <button type="button" className="subtle-button" disabled={disabled || Boolean(confirmation)} onClick={() => void submit('resume')}>继续</button>}
-        {canReturn && <button type="button" className="ink-button" disabled={disabled || Boolean(confirmation)} onClick={() => void submit('return_to_execute')}>退回执行</button>}
+        {canResume && <button type="button" className="subtle-button" disabled={disabled || Boolean(confirmation) || unavailable('resume')} onClick={() => void submit('resume')}>{recipient && recipient !== workflow.roles[step] ? `改由${currentOwner}继续` : '继续'}</button>}
+        {canReturn && <button type="button" className="ink-button" disabled={disabled || Boolean(confirmation) || unavailable('return_to_execute')} onClick={() => void submit('return_to_execute')}>{recipient && recipient !== workflow.roles.execute ? `退回给${executeOwner}执行` : '退回执行'}</button>}
         {feedback.busy && <span role="status">正在提交决定…</span>}
         {feedback.message && <span role="status">{feedback.message}</span>}
         {feedback.error && <span role="alert">{feedback.error}</span>}
       </div>
       {confirmation && <ExecutorHandoffConfirmation handoff={confirmation} busy={Boolean(feedback.busy)}
-        onChoose={choice => void submit('return_to_execute', choice)} onCancel={() => {
+        onChoose={choice => void submit(pending.current?.action === 'resume' ? 'resume' : 'return_to_execute', choice)} onCancel={() => {
           pending.current = null;
           setConfirmation(null);
           setFeedback({});

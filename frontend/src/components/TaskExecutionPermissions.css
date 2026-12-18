@@ -36,3 +36,73 @@
 .execution-handoff-confirmation ul { padding-left: 20px; overflow-wrap: anywhere; }
 .approval-scope { overflow-wrap: anywhere; }
 .workspace-tool-rules { display: grid; gap: 4px; margin: 0; padding-left: 1.5em; }
+
+.wb-permission-trigger {
+  width: 100%;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  border: 1px solid #e3e6f2;
+  background: #fff;
+  border-radius: 11px;
+  color: var(--ink-primary);
+  font-size: 14px;
+  padding: 12px 14px;
+  text-align: left;
+}
+.wb-permission-trigger svg { flex: none; color: var(--accent); }
+.wb-permission-trigger strong { white-space: nowrap; }
+.wb-permission-trigger span { margin-left: auto; font-size: 13px; color: var(--ink-secondary); }
+.wb-permission-trigger:hover:enabled { border-color: #b8bef5; background: #fafaff; }
+.wb-dialog .wb-permission-edit, .wb-dialog .wb-existing-permissions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 0; }
+.wb-dialog .wb-policy-intro, .wb-dialog .permission-provider-note { margin: 0; color: var(--ink-secondary); font-size: 13px; line-height: 1.65; }
+.wb-dialog .wb-policy, .wb-dialog .wb-references, .wb-dialog .wb-executor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 11px;
+  padding: 15px;
+  border: 1px solid var(--wb-line);
+  border-radius: 13px;
+  min-width: 0;
+  background: #fff;
+}
+.wb-dialog .wb-policy { border: 0; background: var(--wb-soft); }
+.wb-dialog .wb-policy .approval-scope { overflow-wrap: anywhere; margin: 0; }
+.wb-dialog .wb-policy-title { display: flex; align-items: center; justify-content: space-between; }
+.wb-dialog .wb-policy-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px;
+  border: 0;
+  color: var(--accent);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+}
+.wb-dialog .wb-policy-help:hover { text-decoration: underline; }
+.wb-dialog .wb-policy label { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px; }
+.wb-dialog .wb-policy label select { width: min(100%, 238px); }
+.wb-dialog .wb-access-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%,294px), 1fr));
+  gap: 15px;
+  padding-top: 0;
+  min-width: 0;
+}
+.wb-dialog .wb-access-grid p { color: var(--ink-secondary); font-size: 13px; }
+.wb-dialog .wb-access-grid .permission-members { gap: 7px 12px; }
+.wb-dialog .wb-access-grid .permission-checkbox { gap: 7px; min-height: 24px; }
+.wb-dialog .wb-access-grid .permission-members legend { padding-bottom: 7px; font-size: 13px; font-weight: 600; }
+.wb-dialog .wb-access-grid .wb-executor > legend { padding: 0 6px; font-size: 14px; font-weight: 600; }
+.wb-dialog .wb-references .permission-reference { gap: 10px; border-radius: 11px; padding: 8px 12px 12px; }
+.wb-dialog .wb-references .permission-reference > legend { font-weight: 600; color: var(--accent); }
+.wb-dialog .wb-settings-actions [role=alert] { flex: 1 0 min(100%,240px); font-size: 13px; color: #a5422b; margin: 0; }
+.wb-dialog .workspace-tool-rules { padding-left: 20px; display: grid; gap: 12px; font-size: 14px; line-height: 1.75; }
+.wb-dialog .workspace-tool-rules li::marker { color: var(--accent); }
+.wb-dialog .permission-grants li { padding: 10px 0; border-bottom: 1px solid var(--wb-line); }
+@media (max-width: 480px) {
+  .wb-permission-trigger { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 5px 9px; }
+  .wb-permission-trigger span { grid-row: 2; grid-column: 2 / 4; margin: 0; }
+}

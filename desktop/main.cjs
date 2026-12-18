@@ -17,6 +17,7 @@ const {
 const { HubManager, redactOperatorUrl, resolveHubPort } = require('./hubManager.cjs');
 const { buildBrandPngBuffer } = require('./trayIcon.cjs');
 const { loadWindowState, saveWindowState } = require('./windowState.cjs');
+const { rendererMessage } = require('./rendererRuntime.cjs');
 
 const APP_USER_MODEL_ID = 'com.ourfuture.public.desktop';
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -38,6 +39,7 @@ function parseCliFlags(argv) {
     return found ? found.slice(prefix.length + 1) : undefined;
   };
   const options = {
+    demo: args.includes('--demo'),
     live: args.includes('--live'),
     dev: args.includes('--dev'),
     smokeTest: args.includes('--smoke-test'),
@@ -103,6 +105,7 @@ function buildSplashDataUrl({ title, detail, isError = false, logs = '' }) {
 
 const flags = parseCliFlags(process.argv);
 const devUrl = flags.dev ? parseDevUrl(flags.devUrl) : null;
+const roleEdition = !flags.demo && !flags.live && !flags.dev && !flags.smokeTest && !flags.dbPath;
 
 if (process.platform === 'win32') {
   app.setAppUserModelId(APP_USER_MODEL_ID);
@@ -111,6 +114,8 @@ if (process.platform === 'win32') {
 // 单实例锁：重复双击图标时唤醒托盘里的已有窗口，绝不重复抢占 SQLite 锁
 const hasSingleLock = flags.smokeTest ? true : app.requestSingleInstanceLock();
 if (!hasSingleLock) {
+  if (roleEdition) dialog.showErrorBox('工作台已在运行',
+    '已唤起现有窗口。如果是旧版，请先右击系统托盘里的工作台图标退出，再启动公开版。');
   app.quit();
   process.exit(0);
 }
@@ -126,6 +131,12 @@ let windowStateFile = '';
 let brandIcon = null;
 let errorSplashUrl = null;
 let hubUiPromise = null;
+let launchFailure = null;
+
+app.on('render-process-gone', (_event, contents, details) => {
+  if (isQuitting || !mainWindow || mainWindow.isDestroyed() || contents !== mainWindow.webContents) return;
+  launchFailure = rendererMessage(details);
+});
 
 function isTrustedOrigin(rawUrl) {
   try {
@@ -199,7 +210,7 @@ function updateTrayMenu() {
     error: '异常，请重启',
   };
   const statusLabel = statusMap[info?.status || 'stopped'] || '未知';
-  tray.setToolTip(`Our Future · 本机 Hub ${statusLabel}`);
+  tray.setToolTip(`${roleEdition ? '工作台 · 公开版' : 'Our Future'} · 本机 Hub ${statusLabel}`);
 
   const menu = Menu.buildFromTemplate([
     {
@@ -224,6 +235,15 @@ function updateTrayMenu() {
           fs.mkdirSync(info.logDir, { recursive: true });
           void shell.openPath(info.logDir);
         }
+      },
+    },
+    // TomatoDesk operator link
+    {
+      label: '复制番茄工作台连接链接',
+      enabled: Boolean(info?.operatorUrl),
+      click: () => {
+        const url = hubManager?.getInfo().operatorUrl;
+        if (url) require('electron').clipboard.writeText(url);
       },
     },
     {
@@ -270,7 +290,7 @@ function createMainWindow() {
     y: initial.y,
     minWidth: 760,
     minHeight: 560,
-    title: 'Our Future · 三助手协作控制台',
+    title: roleEdition ? '工作台 · 公开版' : 'Our Future · 助手协作控制台',
     icon: brandIcon,
     backgroundColor: '#12151e',
     show: !flags.smokeTest,
@@ -287,6 +307,7 @@ function createMainWindow() {
     },
   });
 
+  if (roleEdition) mainWindow.on('page-title-updated', event => event.preventDefault());
   if (initial.isMaximized && !flags.smokeTest) {
     mainWindow.maximize();
   }
@@ -342,6 +363,7 @@ function createMainWindow() {
 
 async function startHubAndLoadUi(restart = false) {
   try {
+    launchFailure = null;
     errorSplashUrl = null;
     await mainWindow.loadURL(
       buildSplashDataUrl({
@@ -357,8 +379,22 @@ async function startHubAndLoadUi(restart = false) {
     hubManager.appendLog('desktop', `工作台页面已载入（${devUrl?.origin ?? info.origin}）。`);
     return { ok: true, hubOrigin: info.origin };
   } catch (error) {
-    const message = redactOperatorUrl(error instanceof Error ? error.message : String(error));
+    if (!launchFailure && error.code === 'ERR_FAILED') {
+      await new Promise(resolve => setTimeout(resolve, 60));
+    }
+    const message = launchFailure || redactOperatorUrl(error instanceof Error ? error.message : String(error));
     hubManager.appendLog('desktop', `工作台启动未完成：${message}`);
+    if (launchFailure) {
+      // A dead renderer cannot present the HTML error page. Never leave its
+      // Hub holding the port while the operator opens the browser launcher.
+      await hubManager.stop().catch(problem => hubManager.appendLog('desktop', problem.message));
+      if (!flags.smokeTest && !isQuitting) {
+        dialog.showErrorBox('工作台桌面窗口未能启动',
+          message + '\n请双击 Start-Our-Future.cmd 改用网页工作台。');
+        await shutdownAndQuit();
+      }
+      return { ok: false, error: message };
+    }
     const tailLogs = hubManager.getRecentLogs().slice(-14).join('\n');
     if (!isQuitting && mainWindow && !mainWindow.isDestroyed()) {
       errorSplashUrl = buildSplashDataUrl({
@@ -404,7 +440,8 @@ async function shutdownAndQuit() {
     tray.destroy();
   }
   quitAfterCleanup = true;
-  app.quit();
+  if (flags.smokeTest) app.exit(process.exitCode || 0);
+  else app.quit();
 }
 
 function registerIpcHandlers() {
@@ -426,7 +463,7 @@ function registerIpcHandlers() {
       hubOrigin: info.origin || null,
       hubStatus: info.status || 'stopped',
       hubVersion: info.hubVersion || null,
-      hubMode: 'hub',
+      hubMode: flags.demo ? 'demo' : 'hub',
       dbPath: info.dbPath || null,
       logDir: info.logDir || null,
       lastError: info.lastError || null,
@@ -537,15 +574,26 @@ app.on('window-all-closed', () => {
 });
 
 app.whenReady().then(async () => {
+  if (roleEdition) {
+    try {
+      if (!await require('./publicData.cjs').prepareDesktop(REPO_ROOT, dialog)) return app.exit(0);
+    } catch (error) {
+      dialog.showErrorBox('公开版数据准备失败', error.message);
+      return app.exit(1);
+    }
+  }
   const userDataDir = app.getPath('userData');
   windowStateFile = path.join(userDataDir, 'window-state.json');
   brandIcon = nativeImage.createFromBuffer(buildBrandPngBuffer(32));
 
   hubManager = new HubManager({
     repoRoot: REPO_ROOT,
+    roleEdition,
+    demo: flags.demo,
     live: flags.live,
     port: flags.port,
-    dbPath: flags.dbPath ?? path.join(userDataDir, 'data', 'hub.sqlite'),
+    dbPath: flags.dbPath ?? (flags.demo ? path.join(userDataDir, 'data', 'demo.sqlite') : undefined),
+    localWorkBuddy: !flags.dev && !flags.smokeTest,
     logDir: path.join(userDataDir, 'logs'),
   });
   hubManager.on('status', () => updateTrayMenu());
@@ -568,7 +616,7 @@ app.whenReady().then(async () => {
           (async () => {
             const deadline = Date.now() + 5000;
             while (Date.now() < deadline) {
-              if (document.querySelector('.source-pill-btn[data-connection-state="connected"]') && document.querySelector('[data-testid="project-drawer"]')) {
+              if (document.querySelector('.source-pill-btn.is-hub') && document.querySelector('[data-testid="project-drawer"]')) {
                 break;
               }
               await new Promise((r) => setTimeout(r, 80));
@@ -579,8 +627,7 @@ app.whenReady().then(async () => {
               hasBridge: Boolean(bridge && bridge.isDesktop === true),
               hasNodeRequire: typeof window.require !== 'undefined',
               hubStatus: status ? status.hubStatus : null,
-              isHubConnected: Boolean(document.querySelector('.source-pill-btn[data-connection-state="connected"]')),
-              emptyProjectList: Boolean(document.querySelector('[data-testid="no-projects-state"]')),
+              isHubConnected: Boolean(document.querySelector('.source-pill-btn.is-hub')),
               hasSidebar: Boolean(document.querySelector('[data-testid="project-drawer"]')),
               heading: document.querySelector('h1')?.textContent?.trim() || '',
               title: document.title,

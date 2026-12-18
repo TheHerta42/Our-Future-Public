@@ -4,8 +4,11 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { createWindowsProjectTestLauncher, ProjectOperations } from './project-operations.mjs';
+import { runTerminalCommand } from './operator-tools.mjs';
+import { acquireSandboxStart } from './windows-sandbox-start.mjs';
 
 const allow = () => true;
 
@@ -60,6 +63,26 @@ test('patch rolls back a created file if a concurrent edit invalidates a later r
   assert.throws(() => operations.applyPatch(root, { changes, authorize }), { code: 'PROJECT_FILE_CHANGED' });
   assert.equal(readFileSync(existing, 'utf8'), 'concurrent edit');
   assert.deepEqual(readdirSync(root), ['existing.txt']);
+});
+
+test('direct project reads and patches support packaged assets while test discovery skips generated copies', async t => {
+  const root = workspace(t);
+  const operations = new ProjectOperations();
+  const assetDir = join(root, 'src', 'dist');
+  mkdirSync(assetDir, { recursive: true });
+  const asset = '/* 发布包 */';
+  writeFileSync(join(assetDir, 'bundle.js'), asset);
+  writeFileSync(join(assetDir, 'bundle.test.js'), '');
+  writeFileSync(join(root, 'src', 'source.test.js'), '');
+  const { text, sha256 } = operations.readProjectFile(root, { path: 'src/dist/bundle.js' });
+  assert.equal(text.length, asset.length);
+  const patch = { path: 'src/dist/bundle.js', baseSha256: sha256, content: asset + '\n' };
+  operations.applyPatch(root, { authorize: allow, changes: [patch] });
+  assert.equal(readFileSync(join(assetDir, 'bundle.js'), 'utf8'), patch.content);
+  assert.deepEqual((await operations.catalog(root)).map(entry => entry.id), ['src/source.test.js']);
+  for (const path of ['src/dist/secret.sqlite', 'src/dist/.env', 'node_modules/pkg/index.js']) {
+    assert.throws(() => operations.readProjectFile(root, { path }), { code: 'PROJECT_PATH_DENIED' });
+  }
 });
 
 test('test grants pin the exact command and entry bytes and recheck authorization just before launch', async t => {
@@ -159,4 +182,92 @@ test('permission scope', () => {
   assert.equal(result.passed, true);
   assert.match(result.output, /permission scope/);
   assert.deepEqual(readdirSync(root), ['thing.test.mjs']);
+});
+
+test('the project launcher waits for startup, rechecks authorization, and releases before a long test finishes', {
+  skip: process.platform !== 'win32', timeout: 12_000,
+}, async t => {
+  const home = workspace(t);
+  const project = workspace(t);
+  const file = join(project, 'held.test.mjs');
+  const done = join(project, 'finish.txt');
+  writeFileSync(file, `import {test} from 'node:test';
+import {existsSync} from 'node:fs';
+import {setTimeout as delay} from 'node:timers/promises';
+test('wait for peer', async () => {
+  const limit = Date.now() + 5_000;
+  while (!existsSync('finish.txt') && Date.now() < limit) await delay(25);
+  if (!existsSync('finish.txt')) throw Error('peer never started');
+});`);
+  let launches = 0;
+  const admitted = Promise.withResolvers();
+  const execute = promisify(execFile);
+  const runner = createWindowsProjectTestLauncher(join(home, 'codex.exe'), {
+    codexHome: home, execute: (_file, args, options) => {
+      ++launches;
+      admitted.resolve();
+      const index = args.indexOf('--');
+      return execute(args[index + 1], args.slice(index + 2), options);
+    },
+  });
+  const release = await acquireSandboxStart(home);
+  let authorized = true;
+  const options = { cwd: project, file, authorize: () => authorized, protectedPaths: [] };
+  const revoked = assert.rejects(runner(options), {code:'PROJECT_OPERATION_NOT_AUTHORIZED'});
+  await delay(100);
+  assert.equal(launches, 0);
+  authorized = false;
+  release();
+  await revoked;
+  authorized = true;
+  const running = runner(options);
+  try {
+    await Promise.race([admitted.promise, running]);
+    const peer = await acquireSandboxStart(home);
+    peer();
+  } finally {
+    writeFileSync(done, 'ok');
+    const result = await running;
+    assert.equal(result.passed, true, result.output);
+  }
+  assert.equal(launches, 1);
+});
+
+test('a terminal can write its own project while a read-only project test is running on the same broker', {
+  skip: process.platform !== 'win32' || !process.env.OUR_FUTURE_TEST_SANDBOX_EXE,
+  timeout: 120_000,
+}, async t => {
+  const project = workspace(t);
+  const terminalProject = workspace(t);
+  const file = join(project, 'waiting.test.mjs');
+  const done = join(project, 'finish.txt');
+  writeFileSync(file, `import { test } from 'node:test';
+import { existsSync, writeFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+test('read-only test completes after the terminal', async () => {
+  assert.throws(() => writeFileSync('out.txt', ''), {code:'ERR_ACCESS_DENIED'});
+  const deadline = Date.now() + 35_000;
+  while (!existsSync('finish.txt') && Date.now() < deadline) await delay(50);
+  assert.ok(existsSync('finish.txt'));
+});`);
+  const sandboxExecutable = process.env.OUR_FUTURE_TEST_SANDBOX_EXE;
+  const sandboxHome = process.env.OUR_FUTURE_TEST_SANDBOX_HOME;
+  const launched = Promise.withResolvers();
+  const execute = promisify(execFile);
+  const run = createWindowsProjectTestLauncher(sandboxExecutable, { codexHome: sandboxHome,
+    execute: (...args) => { const result = execute(...args); launched.resolve(); return result; } });
+  const waiting = run({ cwd: project, file, authorize: allow, protectedPaths: [] });
+  try {
+    await Promise.race([launched.promise, waiting.then(() => { throw new Error('test launcher exited early'); })]);
+    const result = await runTerminalCommand({ sandboxExecutable, sandboxHome, directory: terminalProject,
+      command: "Set-Content -ErrorAction Stop work.txt 'mixed'" });
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(readFileSync(join(terminalProject, 'work.txt'), 'utf8').trim(), 'mixed');
+  } finally {
+    writeFileSync(done, 'ok');
+    const result = await waiting;
+    assert.equal(result.passed, true, result.output);
+  }
+  assert.deepEqual(readdirSync(project).sort(), ['finish.txt', 'waiting.test.mjs']);
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { HubError } from './store.mjs';
+import { ASSISTANTS, HubError } from './store.mjs';
 
 export const WORKFLOW_ASSISTANCE_SCHEMA = `
   CREATE TABLE IF NOT EXISTS workflow_assistance (
@@ -128,7 +128,7 @@ export function requestWorkflowAssistance(store, execution, projectId, taskId, b
         !body.question.trim() || body.question.length > 2000) {
       throw new HubError(400, 'INVALID_WORKFLOW_ASSISTANCE', '请选择处理方式并填写咨询问题，最多 2000 字。');
     }
-    if (!['codex', 'antigravity', 'deepseek'].includes(body.recipient) || body.recipient === item.recipient ||
+    if (!ASSISTANTS.includes(body.recipient) || body.recipient === item.recipient ||
         !store.projectMembers(projectId).includes(body.recipient)) {
       throw new HubError(400, 'INVALID_WORKFLOW_ASSISTANT', '请选择本项目中的另一位助手。');
     }

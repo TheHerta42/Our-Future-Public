@@ -1,13 +1,15 @@
 import { execFile, spawn } from 'node:child_process';
+import { isUtf8 } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { createRequire } from 'node:module';
+import rendererRuntime from '../desktop/rendererRuntime.cjs';
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { windowsSandboxArgs } from './windows-workspace-sandbox.mjs';
+import { withSandboxStart } from './windows-sandbox-start.mjs';
 
 const timeoutMs = 60_000;
 const maxOutputBytes = 64 * 1024;
@@ -40,8 +42,12 @@ for (const key of Object.keys(process.env)) {
   if (!${JSON.stringify(envKeys)}.includes(key.toLowerCase())) delete process.env[key];
 }
 process.env.TEMP = process.env.TMP = temp;
+// Only the sandboxed child receives this override. Never inherit PYTHONPATH,
+// PYTHONSTARTUP, or other user-controllable interpreter settings.
+process.env.PYTHONIOENCODING = 'utf-8';
+fs.writeFileSync(require('node:path').join(temp, '.our-future-sandbox-started'), '', {flag:'wx'});
 console.log(marker);
-const shellArgs = shellType === 'bash' ? ['--noprofile','--norc','-c',command] :
+const shellArgs = shellType === 'bash' ? ['--noprofile','--norc','-c',command.replace(/\\r\\n/g, '\\n')] :
   ['-NoLogo','-NoProfile','-NonInteractive','-Command',command + '\\nif (!$?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }'];
 const child = spawnSync(shell, shellArgs, { cwd: root, stdio:'inherit', windowsHide:true });
 process.exit(child.status ?? 1);
@@ -49,6 +55,33 @@ process.exit(child.status ?? 1);
 
 function childEnvironment() {
   return Object.fromEntries(Object.entries(process.env).filter(([key]) => envKeys.includes(key.toLowerCase())));
+}
+
+// Browser helpers and the Windows broker can finish before all temporary handles close.
+// Preserve the command result and retry removal of only the same scratch directory.
+export async function cleanupOperatorScratch(directory) {
+  try {
+    await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  } catch (error) {
+    if (!['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'].includes(error.code)) throw error;
+    let original;
+    try { original = await lstat(directory, { bigint: true }); }
+    catch (statError) { if (statError.code === 'ENOENT') return; throw statError; }
+    const retry = async delayMs => {
+      try {
+        const current = await lstat(directory, { bigint: true });
+        if (!current.isDirectory() || current.dev !== original.dev || current.ino !== original.ino) return;
+        await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+      } catch (retryError) {
+        if (retryError.code === 'ENOENT') return;
+        if (delayMs < 60_000 && ['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'].includes(retryError.code)) {
+          const next = Math.min(delayMs * 2, 60_000);
+          setTimeout(retry, next, next).unref();
+        } else process.emitWarning(`工作台临时目录清理失败（${retryError.code}）：${directory}`);
+      }
+    };
+    setTimeout(retry, 1000, 1000).unref();
+  }
 }
 
 function contains(parent, path) {
@@ -67,6 +100,8 @@ export function sensitivePaths(protectedPaths, sandboxHome) {
   if (process.env.LOCALAPPDATA) {
     paths.add(join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'User Data'));
     paths.add(join(process.env.LOCALAPPDATA, 'Microsoft', 'Edge', 'User Data'));
+    paths.add(join(process.env.LOCALAPPDATA, 'Our Future', 'Gemini Edge'));
+    paths.add(join(process.env.LOCALAPPDATA, 'Our Future', 'Gemini Chrome'));
   }
   if (process.env.APPDATA) paths.add(join(process.env.APPDATA, 'Mozilla', 'Firefox', 'Profiles'));
   if (sandboxHome) paths.add(resolve(sandboxHome));
@@ -132,7 +167,26 @@ function stopTree(child) {
   }
 }
 
-function captureProcess(file, args, directory, signal, env = childEnvironment()) {
+// Windows PowerShell 5 can write a local-codepage line, then pass a child
+// process's UTF-8 bytes straight through. Decode after joining split chunks.
+// A legacy line must not corrupt subsequent UTF-8 diagnostics or the marker.
+export function decodeTerminalOutput(chunks) {
+  const bytes = Buffer.concat(chunks);
+  const utf8 = new TextDecoder('utf-8');
+  if (isUtf8(bytes)) return utf8.decode(bytes);
+  const legacy = new TextDecoder('gb18030');
+  const lines = [];
+  for (let offset = 0; offset < bytes.length;) {
+    const lf = bytes.indexOf(10, offset);
+    const end = lf < 0 ? bytes.length : lf + 1;
+    const line = bytes.subarray(offset, end);
+    lines.push((isUtf8(line) ? utf8 : legacy).decode(line));
+    offset = end;
+  }
+  return lines.join('');
+}
+
+function captureProcess(file, args, directory, signal, env = childEnvironment(), limitMs = timeoutMs) {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, { cwd: directory, env, windowsHide: true,
@@ -158,26 +212,22 @@ function captureProcess(file, args, directory, signal, env = childEnvironment())
       stopTree(child);
     };
     const abort = () => stop(signal.reason ?? new Error('本次操作已取消。'));
-    const timer = setTimeout(() => stop(new Error('本次操作超过 60 秒，已停止。')), timeoutMs);
+    const timer = setTimeout(() => stop(new Error('本次操作超过 ' + limitMs / 1000 + ' 秒，已停止。')), limitMs);
     signal?.addEventListener('abort', abort, { once: true });
     child.once('error', reject);
     child.once('close', exitCode => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       if (interrupted) return reject(interrupted);
-      const decode = chunks => {
-        const bytes = Buffer.concat(chunks);
-        try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-        catch { return new TextDecoder('gb18030').decode(bytes); }
-      };
-      resolve({ exitCode, stdout: decode(output.stdout), stderr: decode(output.stderr), truncated });
+      resolve({ exitCode, stdout: decodeTerminalOutput(output.stdout), stderr: decodeTerminalOutput(output.stderr), truncated });
     });
   });
 }
 
 export function normalizeTerminalCommand(command) {
-  if (typeof command !== 'string' || !command.trim() || command.length > 4096 || hiddenCharacters.test(command)) {
-    throw new Error('终端命令须为一行有效文本，最长 4096 字符。');
+  if (typeof command !== 'string' || !command.trim() || !command.isWellFormed() ||
+      command.length > 4096 || hiddenCharacters.test(command.replace(/\r\n|[\n\t]/g, ''))) {
+    throw new Error('终端脚本须为有效文本，最长 4096 字符，可使用换行和制表符。');
   }
   return command;
 }
@@ -199,7 +249,7 @@ async function installedBash(signal) {
   throw new Error('尚未找到已注册的 Git for Windows Bash。请选择 PowerShell 或安装 Git for Windows。');
 }
 
-export async function runTerminalCommand({ directory, command, shell = 'powershell', signal, sandboxExecutable, sandboxHome, protectedPaths = [], approvedWriteDirectory = null }) {
+export async function runTerminalCommand({ directory, command, shell = 'powershell', signal, sandboxExecutable, sandboxHome, protectedPaths = [], approvedWriteDirectory = null, longRunning = false }) {
   normalizeTerminalCommand(command);
   if (shell !== 'powershell' && shell !== 'bash') throw new Error('请选择 PowerShell 或 Git Bash。');
   const root = await boundDirectory(directory);
@@ -245,14 +295,15 @@ export async function runTerminalCommand({ directory, command, shell = 'powershe
     const brokerDirectory = dirname(powershell);
     const args = windowsSandboxArgs(profile, grants,
       [process.execPath, '-e', terminalEntry, '--', root, temporary, canary, privateCanary, JSON.stringify(approved), marker, interpreter, shell, command]);
-    const result = await captureProcess(executable, args, brokerDirectory, signal, env);
+    const result = await withSandboxStart(sandboxHome, signal, join(temporary, '.our-future-sandbox-started'),
+      () => captureProcess(executable, args, brokerDirectory, signal, env, longRunning ? 600_000 : timeoutMs));
     const lines = result.stdout.split('\n');
     const start = lines.findIndex(line => line.trimEnd() === marker);
     if (start < 0) {
       if (result.exitCode === 126) throw new Error('额外写入目录在启动前发生变化，请重新选择并授权。');
       const diagnostic = result.stderr.trim().split(/(?:\| cmd=|cmdline|command.line|lpCommandLine)/i)[0].slice(0, 320);
       if (/apply deny-read ACLs/i.test(diagnostic)) {
-        throw Object.assign(new Error('Windows 沙箱无法设置受保护目录的拒绝读取权限，命令未启动。请核对本机沙箱日志中的目录和 WRITE_DAC 错误。'),
+        throw Object.assign(new Error('工作台未能为受保护目录设置禁止读取规则（Windows WRITE_DAC），已在命令启动前停止。请由用户检查本机终端隔离配置，无需重新授权项目或更换助手。保留已完成的成果，勿重复尝试该命令。项目中的网页、SVG 或 PDF 可用 inspect_browser_page 预览。'),
           { code: 'WORKSPACE_SANDBOX_ACL_UNAVAILABLE' });
       }
       throw Object.assign(new Error('工作区沙箱未能验证隔离边界，命令未执行。' + diagnostic),
@@ -261,9 +312,12 @@ export async function runTerminalCommand({ directory, command, shell = 'powershe
     const stdout = lines.slice(start + 1).join('\n');
     if (result.exitCode === 0) return { ...result, stdout };
     const denied = /UnauthorizedAccess|Permission\s*denied|EACCES|EPERM|Access (?:is )?denied|拒绝访问/i.test(result.stderr);
+    const encoding = !denied && /UnicodeEncodeError:\s*['"](?:gbk|gb2312|cp936|ascii)['"]/i.test(result.stderr);
     return { ...result, stdout, failureCode: denied ? 'WORKSPACE_PERMISSION_DENIED' : 'COMMAND_FAILED',
-      message: denied ? '工作区沙箱拒绝了该操作，请查看错误输出。' : '命令以非零状态退出。' };
-  } finally { await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); }
+      message: denied ? '工作区沙箱拒绝了该操作，请查看错误输出。' :
+        encoding ? 'Python 输出了当前编码无法表示的字符。请先确认已写入的结果，使用隔离模式时可加 -X utf8 单独核验，无需重做已完成的操作。' :
+          '命令以非零状态退出。' };
+  } finally { await cleanupOperatorScratch(scratch); }
 }
 
 export function normalizeBrowserPage({ url, width = 1024, height = 768, steps = [] }) {
@@ -294,24 +348,27 @@ export async function inspectBrowserPage({ directory, signal, ...options }) {
   const request = normalizeBrowserPage(options);
   const root = await boundDirectory(directory);
   signal?.throwIfAborted();
-  const require = createRequire(new URL('../desktop/package.json', import.meta.url));
-  const executable = require('electron');
+  const executable = rendererRuntime.electronExecutable();
   const scratch = await mkdtemp(join(tmpdir(), 'our-future-browser-'));
   try {
     await writeFile(join(scratch, 'request.json'), JSON.stringify(request), { mode: 0o600 });
     const args = ['--user-data-dir=' + join(scratch, 'profile'), '--disable-background-networking',
-      '--disable-component-update', '--no-first-run', '--force-device-scale-factor=1', moduleFile, '--our-future-inspect', scratch];
+      '--disable-component-update', '--no-first-run', moduleFile, '--our-future-inspect', scratch];
     const result = await captureProcess(executable, args, root, signal);
     let report;
     try { report = JSON.parse(await readFile(join(scratch, 'response.json'), 'utf8')); }
     catch { throw new Error('隔离浏览器未能返回检查结果。' + result.stderr.trim().slice(-300)); }
-    if (result.exitCode !== 0 || report.error) throw new Error(report.error || '隔离浏览器检查失败。');
+    if (result.exitCode !== 0 || report.error) {
+      const error = new Error(report.error || '隔离浏览器检查失败。');
+      if (report.rendererFailed) error.code = 'BROWSER_RENDERER_UNAVAILABLE';
+      throw error;
+    }
     const png = await readFile(join(scratch, 'capture.png'));
     if (png.length < 24 || !png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ||
         png.readUInt32BE(16) !== request.width || png.readUInt32BE(20) !== request.height) throw new Error('浏览器截图尺寸验证失败。');
     return { ...report, png };
   } finally {
-    await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    await cleanupOperatorScratch(scratch);
   }
 }
 
@@ -341,6 +398,10 @@ async function performStep({ action, selector, value }) {
 
 async function captureInElectron(scratch) {
   const { app, BrowserWindow, session } = await import('electron');
+  let rendererFailure;
+  app.on('render-process-gone', (_event, _contents, details) => { rendererFailure = details; });
+  // Fractional monitor scaling otherwise leaves even emulated media queries between whole CSS pixels.
+  app.commandLine.appendSwitch('force-device-scale-factor', '1');
   let code = 0;
   try {
     const { url, width, height, steps } = normalizeBrowserPage(JSON.parse(await readFile(join(scratch, 'request.json'), 'utf8')));
@@ -367,8 +428,15 @@ async function captureInElectron(scratch) {
     });
     const win = new BrowserWindow({ width, height, useContentSize: true, show: false,
       webPreferences: { session: memory, sandbox: true, contextIsolation: true, nodeIntegration: false,
-        backgroundThrottling: false, webSecurity: true } });
+        backgroundThrottling: false, webSecurity: true, offscreen: true } });
     const contents = win.webContents;
+    await contents.loadURL('about:blank');
+    // Window bounds are desktop DIPs and can be clamped to the monitor's working area.
+    // Size the page itself before navigation so responsive layout and output pixels agree.
+    contents.debugger.attach('1.3');
+    await contents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+      width, height, screenWidth: width, screenHeight: height, deviceScaleFactor: 1, mobile: false,
+    });
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     contents.on('will-navigate', (event, to) => {
@@ -387,13 +455,29 @@ async function captureInElectron(scratch) {
       await inPage('(' + performStep.toString() + ')(' + JSON.stringify(step) + ')');
       await settle();
     }
-    const screenshot = await contents.capturePage();
+    const { cssVisualViewport } = await contents.debugger.sendCommand('Page.getLayoutMetrics');
+    const viewport = await inPage('({width: innerWidth, height: innerHeight, pixelRatio: devicePixelRatio})');
+    if (viewport.width !== width || viewport.height !== height || viewport.pixelRatio !== 1) {
+      throw new Error(`浏览器视口尺寸验证失败：请求 ${width}×${height}，实际 ${viewport.width}×${viewport.height}，像素比 ${viewport.pixelRatio}。`);
+    }
+    const { data } = await contents.debugger.sendCommand('Page.captureScreenshot', {
+      format: 'png', fromSurface: true, captureBeyondViewport: true,
+      clip: { x: cssVisualViewport.pageX, y: cssVisualViewport.pageY, width, height, scale: 1 },
+    });
     const page = await inPage('({title: document.title.slice(0, 512), text: (document.body?.innerText || "").slice(0, 4000)})');
-    await writeFile(join(scratch, 'capture.png'), screenshot.toPNG());
+    await writeFile(join(scratch, 'capture.png'), Buffer.from(data, 'base64'));
     await writeFile(join(scratch, 'response.json'), JSON.stringify({ url: contents.getURL(), width, height, statusCode, ...page }));
   } catch (error) {
     code = 1;
-    await writeFile(join(scratch, 'response.json'), JSON.stringify({ error: String(error.message).slice(0, 512) }));
+    // Chromium can reject the pending navigation one main-loop turn before
+    // it reports the failed process launch.
+    if (!rendererFailure && error.code === 'ERR_FAILED') {
+      await new Promise(resolve => setTimeout(resolve, 60));
+    }
+    await writeFile(join(scratch, 'response.json'), JSON.stringify({
+      error: rendererRuntime.rendererMessage(rendererFailure) || String(error.message).slice(0, 512),
+      rendererFailed: !!rendererFailure,
+    }));
   } finally { app.exit(code); }
 }
 

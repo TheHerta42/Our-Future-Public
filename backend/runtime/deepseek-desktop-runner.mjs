@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { assignmentPrompt } from './acp-runner.mjs';
 import { ASSIGNMENT_TIMEOUT_MS } from './assignment-timeout.mjs';
 import { bridgeRequest } from './deepseek-project.mjs';
+import { nativeContextUsage } from './deepseek-native-plugin/context-pressure.js';
 
 const PROVIDER = 'deepseek-harness-acp';
 const identifier = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -48,7 +49,7 @@ export function preferDeepseekDesktopRunner(acp, bridge = {}, {
       }
       if (!validMcpScope(job.mcpUrl, job.mcpToken)) throw new TypeError('DeepSeek Desktop requires a scoped loopback MCP endpoint');
       // The desktop turn bridge cannot select a model. ACP resumes the same saved session and confirms the model before sending.
-      if (job.requestedModel || job.resetToClientDefault) return acp.run(job, hooks);
+      if (job.requestedModel || job.reasoningEffort || job.resetToClientDefault || job.resetEffortToDefault) return acp.run(job, hooks);
 
       const deadline = AbortSignal.timeout(timeoutMs);
       const operation = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -67,7 +68,6 @@ export function preferDeepseekDesktopRunner(acp, bridge = {}, {
         nativeProjectId: workspaceId, launchMode: 'deepseek_desktop_bridge' };
       const stateOf = reply => reply?.requestId === runId && reply?.value?.sessionId === sessionId &&
         turnStates.has(reply.value.state) ? reply.value.state : null;
-      const complete = { state: 'finished', ...metadata };
       let started = false;
       let providerLimit;
       const reportedBlocks = new Set();
@@ -86,6 +86,10 @@ export function preferDeepseekDesktopRunner(acp, bridge = {}, {
       };
       const observe = async reply => {
         const state = stateOf(reply);
+        if (state && !started) {
+          const usage = nativeContextUsage(reply.value.contextAtDispatch);
+          if (usage) metadata.contextAtDispatch = usage;
+        }
         if (state && Array.isArray(reply.value.blockedTools)) {
           for (const tool of reply.value.blockedTools.slice(0, 32)) {
             if (typeof tool !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_.-]{0,79}$/.test(tool) || reportedBlocks.has(tool)) continue;
@@ -102,7 +106,7 @@ export function preferDeepseekDesktopRunner(acp, bridge = {}, {
       const resultFromReceipt = async () => {
         if (await hasAcceptedReceipt(runId) !== true) return null;
         await recordStart();
-        return complete;
+        return { state: 'finished', ...metadata };
       };
       const settleStop = async () => {
         const previousReceipt = await resultFromReceipt();

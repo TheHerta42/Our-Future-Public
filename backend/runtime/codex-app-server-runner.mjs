@@ -6,6 +6,8 @@ import { assignmentPrompt, AUTH_FAILURE, codexMcpTools, codexRunEnvironment, cod
 import { codexHomeEnvironment, probeCodexModels, readCodexModelCatalog } from './codex-project.mjs';
 import { HUB_PERMISSION_TOOL_TIMEOUT_MS } from './deepseek-native-plugin/hub-tool-names.js';
 import { modelLimitReason } from './deepseek-native-plugin/model-limits.js';
+import { isStageEffort } from '../workflow-models.mjs';
+import { newCodexTurn, report } from '../../relay-kit/meter.mjs';
 
 const PROVIDER = 'codex-app-server';
 const SESSION_BUSY = 'provider_session_busy';
@@ -23,7 +25,7 @@ function runError(reason) {
   return new Error(reason);
 }
 
-function connect(executable, args, { cwd, env, signal, spawnProcess, rejectedRequest }) {
+function connect(executable, args, { cwd, env, signal, spawnProcess, rejectedRequest, tokenUsageUpdated }) {
   if (signal.aborted) throw signal.reason;
   const child = spawnProcess(executable, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -64,6 +66,10 @@ function connect(executable, args, { cwd, env, signal, spawnProcess, rejectedReq
     if (message?.method && Object.hasOwn(message, 'id')) {
       rejectedRequest?.(message.method, message.params);
       send({ id: message.id, error: { code: -32601, message: 'Interactive requests are unavailable.' } });
+      return;
+    }
+    if (message?.method === 'thread/tokenUsage/updated') {
+      tokenUsageUpdated?.(message.params);
       return;
     }
     if (message?.method === 'error') {
@@ -176,6 +182,9 @@ export function createCodexAppServerRunner({ executable, projectId, allowStandal
       if (typeof cwd !== 'string' || !isAbsolute(cwd)) return { state: 'blocked', reason: 'provider_workspace_required', provider };
       if (signal?.aborted) return { state: 'cancelled', reason: 'provider_cancelled', provider };
       const resumeSessionId = job.resumeSessionId;
+      if (job.reasoningEffort !== undefined && !isStageEffort(job.reasoningEffort)) {
+        return { state: 'blocked', reason: 'provider_reasoning_effort_unavailable', provider };
+      }
       if (resumeSessionId !== undefined && (typeof resumeSessionId !== 'string' || !/^[\w-]{1,128}$/.test(resumeSessionId))) {
         return { state: 'blocked', reason: 'provider_thread_resume_failed', provider };
       }
@@ -211,7 +220,34 @@ export function createCodexAppServerRunner({ executable, projectId, allowStandal
       let turnRequested = false;
       let turnId;
       let turnCompleted = false;
-      const options = { cwd, env, signal: req.signal, spawnProcess, rejectedRequest(method, params) {
+      // Like turn/completed, usage can arrive before the turn/start response.
+      // Keep only the last sample per turn until the actual turn ID is known.
+      const earlyUsage = new Map();
+      const earlyCounters = new Map();
+      const measured = newCodexTurn(Boolean(resumeSessionId));
+      const publishUsage = event => {
+        void Promise.resolve().then(() => onEvent?.(event)).catch(() => {});
+      };
+      function tokenUsageUpdated(params) {
+        if (!turnRequested || req.signal.aborted || params?.threadId !== externalRunId ||
+            typeof params.turnId !== 'string' || !params.turnId || (turnId && params.turnId !== turnId)) return;
+        if (turnId) measured.add(params.tokenUsage);
+        else if (earlyCounters.size < 32 || earlyCounters.has(params.turnId)) {
+          const prior = earlyCounters.get(params.turnId) ?? [];
+          if (prior.length < 64) prior.push(params.tokenUsage);
+          earlyCounters.set(params.turnId, prior);
+        }
+        // 'total' is cumulative across the thread and can exceed the context
+        // window after many small turns. 'last' is the most recent model call.
+        const pressureTokens = params.tokenUsage?.last?.totalTokens;
+        const contextWindow = params.tokenUsage?.modelContextWindow;
+        if (!Number.isSafeInteger(pressureTokens) || pressureTokens <= 0 ||
+            !Number.isSafeInteger(contextWindow) || contextWindow <= 0) return;
+        const event = { type: 'context_usage', pressureTokens, contextWindow };
+        if (turnId) publishUsage(event);
+        else if (earlyUsage.size < 32 || earlyUsage.has(params.turnId)) earlyUsage.set(params.turnId, event);
+      }
+      const options = { cwd, env, signal: req.signal, spawnProcess, tokenUsageUpdated, rejectedRequest(method, params) {
         if (!turnRequested || !externalRunId || params?.threadId !== externalRunId || (turnId && params.turnId !== turnId)) return;
         const tool = { 'item/commandExecution/requestApproval': 'commandExecution', 'item/fileChange/requestApproval': 'fileChange',
           'item/permissions/requestApproval': 'permissions' }[method];
@@ -244,8 +280,10 @@ export function createCodexAppServerRunner({ executable, projectId, allowStandal
           INTERACTIVE_SOURCES.has(thread.source) && thread.ephemeral === false &&
           (thread.projectId ?? null) === projectId && sameDirectory(thread.cwd, cwd);
         let model = job.requestedModel;
+        let catalog;
+        const getCatalog = () => catalog ??= readCodexModelCatalog(connection.request);
         if (resumeSessionId && !model && job.resetToClientDefault) {
-          model = config.model || (await readCodexModelCatalog(connection.request)).catalogDefault;
+          model = config.model || (await getCatalog()).catalogDefault;
           if (!model) throw runError('model_switch_rejected');
         }
         const modelOverride = model ? { model } : {};
@@ -278,7 +316,22 @@ export function createCodexAppServerRunner({ executable, projectId, allowStandal
             session.sandbox.networkAccess === true) throw runError('provider_scope_unverified');
         if (thread.status?.type === 'active') throw runError(SESSION_BUSY);
         externalRunId = thread.id;
+        // Codex carries an effort override forward to subsequent turns, even
+        // when different roles explicitly share a thread. Restore the current
+        // configured/model default instead of inheriting another role's effort.
+        let effort = job.reasoningEffort;
+        const resetEffort = !effort && resumeSessionId && session.reasoningEffort &&
+          session.reasoningEffort !== config.model_reasoning_effort;
+        if (effort || resetEffort) {
+          const available = (await getCatalog()).efforts.get(session.model);
+          if (resetEffort) {
+            effort = available?.supported.includes(config.model_reasoning_effort)
+              ? config.model_reasoning_effort : available?.defaultEffort;
+          }
+          if (!effort || !available?.supported.includes(effort)) throw runError('provider_reasoning_effort_unavailable');
+        }
         const metadata = { provider, externalRunId, cwd, nativeProjectId: projectId, nativeSource: thread.source,
+          ...(effort && { requestedReasoningEffort: effort }),
           ...(typeof session.model === 'string' && { effectiveModel: session.model, modelSource: 'client_reported' }) };
         await onSession?.(metadata);
         if (taskTitle && (!resumeSessionId || thread.name !== taskTitle)) {
@@ -289,14 +342,21 @@ export function createCodexAppServerRunner({ executable, projectId, allowStandal
         turnRequested = true;
         const started = await connection.request('turn/start', {
           ...modelOverride, threadId: externalRunId, cwd, approvalPolicy: 'never',
+          ...(effort && { effort }),
           sandboxPolicy: { type: 'readOnly', networkAccess: false },
           input: [{ type: 'text', text: assignmentPrompt({ ...job, taskTitle }) }],
         }, 'provider_turn_start_unconfirmed');
         turnId = started?.turn?.id;
         if (!turnId) throw runError('provider_turn_start_unconfirmed');
+        if (earlyUsage.has(turnId)) publishUsage(earlyUsage.get(turnId));
+        earlyUsage.clear();
+        for (const sample of earlyCounters.get(turnId) ?? []) measured.add(sample);
+        earlyCounters.clear();
         await onStarted?.(metadata);
 
         const turn = await connection.waitForTurn(externalRunId, turnId);
+        const tokenReport = report(measured.result(), 'codex.events');
+        if (tokenReport) metadata.tokenReport = tokenReport;
         if (turn.status === 'interrupted') return { state: 'cancelled', reason: 'provider_cancelled', stopConfirmed: true, ...metadata };
         if (turn.status !== 'completed') {
           return { state: 'needs_review', reason: turn.limitReason ?? (AUTH_FAILURE.test(turn.error?.message ?? '')

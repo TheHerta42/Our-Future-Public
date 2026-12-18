@@ -25,12 +25,12 @@ export function receiptDecisionDisplay(
   if (task && !task.archivedAt && task.projectId === scope.projectId && task.taskId === scope.taskId
     && task.currentVersion === scope.inputVersion && scope.handoffId && receipt.receiptId) {
     if (task.pendingHandoffDecisions?.some(item => item.handoffId === scope.handoffId && item.receiptId === receipt.receiptId)) {
-      return { label: '等待操作者确认', tone: 'decision', pending: 'handoff' };
+      return { label: '等用户拍板', tone: 'decision', pending: 'handoff' };
     }
     if (task.status === 'needs_check' && workflow?.status === 'needs_review' && workflow.step
       && (!workflow.inputVersion || workflow.inputVersion === scope.inputVersion)
       && workflow.waitingReceiptId === receipt.receiptId && workflow.waitingHandoffId === scope.handoffId) {
-      return { label: '等待操作者确认', tone: 'decision', pending: 'workflow' };
+      return { label: '等用户拍板', tone: 'decision', pending: 'workflow' };
     }
   }
   // Older receipts may have no recorded resolution. Show what the receipt proves.
@@ -38,7 +38,7 @@ export function receiptDecisionDisplay(
 }
 
 export function receiptTransitionLabel({ outcome, stage, transition }: Pick<ReceiptPreview, 'outcome' | 'stage' | 'transition'>): string {
-  if (transition?.status === 'needs_review' || outcome === 'decision') return '等待操作者确认';
+  if (transition?.status === 'needs_review' || outcome === 'decision') return '等用户拍板';
   if (transition?.status === 'held') return '本棒已交付 · 等你决定';
   if (transition?.action === 'finish') return stage ? '流程已完成' : '本轮已交付';
   if (transition?.nextStage) {

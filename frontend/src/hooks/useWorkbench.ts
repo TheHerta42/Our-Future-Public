@@ -5,7 +5,7 @@ import type {
   AssistantMemberId, CreateWorkspaceRequest, ProjectConnections, WorkbenchApproval, WorkbenchApprovalDecision, WorkspaceSummary,
 } from '../types/hub';
 
-export function useWorkbench(adapter: HubDataAdapter, projectId: string | null, syncTick: number, connected: boolean) {
+export function useWorkbench(adapter: HubDataAdapter, projectId: string | null, syncTick: number, connected: boolean, watchApprovals = true) {
   const [projectRefresh, setProjectRefresh] = useState(0);
   const [projectSnapshot, setProjectSnapshot] = useState<{
     adapter: HubDataAdapter;
@@ -83,6 +83,16 @@ export function useWorkbench(adapter: HubDataAdapter, projectId: string | null, 
       ? adapter.confirmProjectConnection!(id, member) : adapter.associateProject!(id, directory));
   }, [adapter, mutateProjectConnection]);
 
+  const connectProjectDirectory = useCallback(async (directory: string, expected: string | null) => {
+    if (!adapter.connectProjectDirectory) throw new Error('请更新工作台后重试目录连接。');
+    try {
+      await mutateProjectConnection(id => adapter.connectProjectDirectory!(id, directory, expected));
+    } catch (error) {
+      refreshProjectConnections();
+      throw error;
+    }
+  }, [adapter, mutateProjectConnection, refreshProjectConnections]);
+
   const authorizeProjectDirectory = useCallback(async (member: AssistantMemberId, directory: string) => {
     if (!adapter.authorizeProjectDirectory) throw new Error('当前连接未提供项目目录授权。');
     try {
@@ -139,7 +149,7 @@ export function useWorkbench(adapter: HubDataAdapter, projectId: string | null, 
   }, [adapter, keepWorkspace]);
 
   useEffect(() => {
-    if (!connected || !adapter.listWorkbenchApprovals) return;
+    if (!connected || !watchApprovals || !adapter.listWorkbenchApprovals) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let delay = 1200;
@@ -176,7 +186,7 @@ export function useWorkbench(adapter: HubDataAdapter, projectId: string | null, 
       controller.abort();
       clearTimeout(timer);
     };
-  }, [adapter, approvalRefresh, connected, syncTick]);
+  }, [adapter, approvalRefresh, connected, syncTick, watchApprovals]);
 
   const refreshApprovals = useCallback(() => setApprovalRefresh((revision) => revision + 1), []);
 
@@ -198,9 +208,12 @@ export function useWorkbench(adapter: HubDataAdapter, projectId: string | null, 
   const currentWorkspaces = workspaceSnapshot?.adapter === adapter ? workspaceSnapshot : null;
   const workspaceSupported = Boolean(adapter.listWorkspaces) && currentWorkspaces?.items !== null;
   return {
+    workBuddyPairing: connected ? adapter.workBuddyPairing : undefined,
+    workBuddyIntlPairing: connected ? adapter.workBuddyIntlPairing : undefined,
     projectConnections: currentProject?.data ?? null,
     projectConnectionsError: currentProject?.error ?? null,
     refreshProjectConnections,
+    connectProjectDirectory: adapter.connectProjectDirectory ? connectProjectDirectory : undefined,
     updateProjectConnection,
     authorizeProjectDirectory,
     workspaces: workspaceSupported ? currentWorkspaces?.items ?? [] : undefined,

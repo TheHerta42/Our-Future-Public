@@ -1,3 +1,5 @@
+import { isDesktopMember } from './desktop-members.mjs';
+
 export const STAGES = Object.freeze(['draft', 'review', 'finalize', 'execute', 'supervise', 'approve']);
 
 export const DEFAULT_ROLES = Object.freeze({
@@ -9,7 +11,7 @@ export const DEFAULT_ROLES = Object.freeze({
   approve: 'codex',
 });
 
-const MEMBERS = new Set(['codex', 'antigravity', 'deepseek']);
+const MEMBERS = new Set(['codex', 'antigravity', 'deepseek', 'gemini']);
 const LABELS = Object.freeze({
   draft: '初拟',
   review: '评议',
@@ -36,13 +38,13 @@ export class WorkflowPolicyError extends Error {
   }
 }
 
-export function normalizeRoles(overrides = {}) {
+export function normalizeRoles(overrides = {}, { allowWorkBuddy = false } = {}) {
   if (overrides === null || typeof overrides !== 'object' || Array.isArray(overrides)) {
     throw new WorkflowPolicyError('INVALID_WORKFLOW_ROLES', '工作流岗位需按阶段指定成员。');
   }
   const roles = { ...DEFAULT_ROLES };
   for (const [step, member] of Object.entries(overrides)) {
-    if (!STAGES.includes(step) || !MEMBERS.has(member)) {
+    if (!STAGES.includes(step) || (!MEMBERS.has(member) && !(allowWorkBuddy && isDesktopMember(member)))) {
       throw new WorkflowPolicyError('INVALID_WORKFLOW_ROLES', '工作流包含未知阶段或成员。');
     }
     roles[step] = member;
@@ -61,7 +63,7 @@ export function supportsScopedAssignment({ purpose, step } = {}) {
 export const DAILY_RECEIPT_INSTRUCTIONS = '日常交办的 finish.outcome 可填 complete 或 decision。仅在确需操作者作出决定时用 decision。若本轮正文只要求开启尚无目标的事项并等待后续要求，请以 complete 提交简短的会话就绪回执，result.body 写明已就绪、等待后续要求。完成的是本次启动交办。';
 
 const RUN_INSTRUCTIONS = Object.freeze({
-  draft: '写出任务范围、步骤、可验证的验收条件和未决问题。用 submit_evidence 登记草案，finish.evidenceIds 第一项填写草案编号，requiredChecks 列出可逐项核验的检查编号。默认填 authorizeAutoFinalize=false。仅在工作流启用快通、你也是定稿人且草案已可直接定稿时才填 authorizeAutoFinalize=true。',
+  draft: '写出任务范围、步骤、可验证的验收条件和未决问题。用 submit_evidence 登记草案，finish.evidenceIds 第一项填写草案编号，requiredChecks 列出可逐项核验的检查编号。默认填 authorizeAutoFinalize=false。仅在工作流启用快通、你也是定稿人且草案已可直接定稿时才填 authorizeAutoFinalize=true。仅在耗时联网调研、陌生方案探路或隔离 Linux 沙盒实验时调用 gemini_task_submit，每事项最多三次。需要云端阅读项目文本时，在 projectFiles 中列出所需文件的项目相对路径。用 gemini_task_status（waitSec=20）等待完成，再用 gemini_task_fetch 读回正文并用 submit_evidence 登记证据。',
   review: '读取并核对本轮草案，指出具体遗漏或反例。用 submit_evidence 登记评议，再在 finish 填入 workflow.draftVersion 对应的 draftVersion。只有可以直接采用现有草案时使用 outcome="no_objections"。有可由定稿人处理的意见时用 complete，需重拟时可用 return 并填 returnTo="draft"。',
   finalize: '读取已评议的草案和评议证据，把采纳的意见落实到可执行方案，注明范围和验收检查。用 submit_evidence 登记定稿，finish.evidenceIds 第一项填写定稿编号，同时填写 workflow.draftVersion 对应的 draftVersion 和最终 requiredChecks。',
   execute: '按定稿产出任务要求的完整成果。可以在 Hub 证据中交付正文、数据或可应用的代码变更。用 submit_evidence 登记成果，finish.evidenceIds 第一项填写成果编号，并填写 workflow.planVersion 对应的 planVersion。写明已完成的核对及仍待验证的内容。不要将只提出建议视为已交付。',
@@ -71,7 +73,8 @@ const RUN_INSTRUCTIONS = Object.freeze({
 
 export function workflowRunInstructions(step) {
   if (!STAGES.includes(step)) return '';
-  return `${RUN_INSTRUCTIONS[step]} 工作流的版本编号取自本轮 read_context 的 workflow，提交任何结论时都要填写本阶段所需的版本字段。若需操作者决定，使用 outcome="decision"，写明问题和可选项。`;
+  const cloudBlock = step === 'execute' ? '若执行受云端验证阻塞，提交 decision 并请操作者退回初拟补查。' : '';
+  return `${RUN_INSTRUCTIONS[step]} 禁止创建或调用自定义子代理。${cloudBlock}工作流的版本编号取自本轮 read_context 的 workflow，提交任何结论时都要填写本阶段所需的版本字段。若需操作者决定，使用 outcome="decision"，写明问题和可选项。`;
 }
 
 function distinctIds(value, name) {

@@ -1,8 +1,8 @@
 import { createInterface } from 'node:readline'
 import { isDeepStrictEqual } from 'node:util'
-import { HUB_LOCAL_ACTION_TOOLS, HUB_PERMISSION_TOOLS, HUB_PERMISSION_TOOL_TIMEOUT_MS } from './deepseek-native-plugin/hub-tool-names.js'
+import { GEMINI_TASK_TOOLS, HUB_LOCAL_ACTION_TOOLS, HUB_PERMISSION_TOOLS, HUB_PERMISSION_TOOL_TIMEOUT_MS } from './deepseek-native-plugin/hub-tool-names.js'
 
-const longerCalls = new Set([...HUB_PERMISSION_TOOLS, 'read_context'])
+const longerCalls = new Set([...HUB_PERMISSION_TOOLS, ...GEMINI_TASK_TOOLS, 'read_context'])
 
 async function fromEventStream(response, id) {
   const stream = response.body?.pipeThrough(new TextDecoderStream())

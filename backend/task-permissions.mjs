@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { realpath } from 'node:fs/promises';
 import { ASSISTANT_NAMES, HubError } from './store.mjs';
 import { normalizeRoles } from './workflow.mjs';
+import { isDesktopMember } from './desktop-members.mjs';
 import { directoryStillMatches } from './workspaces.mjs';
 import { listReferenceNames, normalizeReferencePath, readReferenceContent, referencePathAllows, resolveReferencePath } from './task-references.mjs';
 import { ProjectOperations } from './project-operations.mjs';
@@ -57,6 +58,13 @@ function visibleGrant(row) {
   return { id, member, kind, ...(access && { access }), ...(path && { path }),
     ...(kind === 'test' && { testId: scope, label: JSON.parse(meta).label }) };
 }
+
+const workBuddyWorkflowPermissionConflict = () => new HubError(409, 'WORKBUDDY_WORKFLOW_MANAGED',
+  '请先将 WorkBuddy 岗位改派给支持执行授权的助手，再为事项添加授权或审批策略。');
+const workBuddyDailyPermissionConflict = () => new HubError(409, 'WORKBUDDY_DAILY_MANAGED',
+  '请选择支持执行授权或逐次审批的助手，再启用本事项的执行权限。');
+const needsManagedWorkflow = input => Boolean(input.references.length || input.projectWrite || input.testIds.length ||
+  input.workspaceToolPolicy === 'ask');
 
 export class TaskPermissions {
   constructor({ store, execution, connections, approvals, protectedPaths, testLauncher, localRuntime }) {
@@ -141,6 +149,10 @@ export class TaskPermissions {
   }
 
   async prepare(projectId, input, executor) {
+    if ((isDesktopMember(executor) && (input.projectWrite || input.testIds.length)) ||
+        input.references.some(reference => isDesktopMember(reference.member))) {
+      throw invalid('桌面助手仅接收工作台交办的文本，文件和测试权限需授予支持执行权限的助手。');
+    }
     if (executor && (input.executor || input.projectWrite || input.testIds.length)) {
       this.store.requireProject(projectId, executor, { active: true });
     }
@@ -169,6 +181,8 @@ export class TaskPermissions {
   }
 
   saveGrant(projectId, taskId, { member, kind, scope = '', access = '', path, meta = {} }) {
+    if (isDesktopMember(member)) throw invalid('桌面助手不能接受文件或测试权限。');
+    if (this.hasWorkBuddyWorkflow(projectId, taskId)) throw workBuddyWorkflowPermissionConflict();
     this.db.prepare(`INSERT INTO task_execution_permissions(project_id,task_id,managed,executor_restricted) VALUES (?,?,1,?)
       ON CONFLICT(project_id,task_id) DO UPDATE SET managed=1,
       executor_restricted=MAX(executor_restricted,excluded.executor_restricted)`).run(projectId, taskId, Number(PROJECT_ACTIONS.has(kind)));
@@ -198,7 +212,17 @@ export class TaskPermissions {
       }
     };
     if (existing) return verifyExisting;
-    const executor = workflow !== undefined ? normalizeRoles(workflow?.roles).execute :
+    // Only resolve the permission form here. The actual workflow launch checks the live pairing.
+    const roles = workflow === undefined ? null : normalizeRoles(workflow?.roles, { allowWorkBuddy: true });
+    if (roles && Object.values(roles).some(isDesktopMember) && needsManagedWorkflow(input)) {
+      throw workBuddyWorkflowPermissionConflict();
+    }
+    if (!roles && needsManagedWorkflow(input) && (isDesktopMember(task.currentOwner) || isDesktopMember(input.executor) ||
+        (Array.isArray(task.launchMembers) && task.launchMembers.some(isDesktopMember)))) {
+      throw workBuddyDailyPermissionConflict();
+    }
+    if (!roles && isDesktopMember(input.executor)) this.store.requireDesktopPairing(projectId, input.executor);
+    const executor = roles ? roles.execute :
       input.executor ?? (Array.isArray(task.launchMembers) && task.launchMembers.length === 1 ? task.launchMembers[0] : null);
     const { grants, directory } = await this.prepare(projectId, input, executor);
     return ({ existing: alreadyCreated }) => {
@@ -214,6 +238,7 @@ export class TaskPermissions {
     const { executionPermissionHandoff, executionPermissionConfirmation, ...fields } = body;
     this.store.requireTask(projectId, taskId, 'user', { active: true });
     const input = normalizeInput(fields);
+    this.requireCompatibleWorkflow(projectId, taskId, input);
     const previous = this.executor(projectId, taskId);
     if (input.executor && (input.references.length || input.testIds.length || input.projectWrite || this.execution.workflow(projectId, taskId))) {
       throw invalid('请单独变更日常事项的执行者。');
@@ -224,6 +249,7 @@ export class TaskPermissions {
     const { grants, directory } = await this.prepare(projectId, input, input.executor ?? previous);
     return this.store.transaction(() => {
       this.store.requireTask(projectId, taskId, 'user', { active: true });
+      this.requireCompatibleWorkflow(projectId, taskId, input);
       if (this.executor(projectId, taskId) !== previous || (input.executor && this.execution.workflow(projectId, taskId))) {
         throw new HubError(409, 'EXECUTOR_CHANGED', '执行者已变化，请刷新后重新授权。');
       }
@@ -239,6 +265,18 @@ export class TaskPermissions {
       }
       return this.snapshot(projectId, taskId);
     });
+  }
+
+  hasWorkBuddyWorkflow(projectId, taskId) {
+    const workflow = this.execution.workflow(projectId, taskId);
+    return Boolean(workflow && !['completed', 'cancelled'].includes(workflow.status) &&
+      Object.values(JSON.parse(workflow.roles)).some(isDesktopMember));
+  }
+
+  requireCompatibleWorkflow(projectId, taskId, input) {
+    if (needsManagedWorkflow(input) && this.hasWorkBuddyWorkflow(projectId, taskId)) {
+      throw workBuddyWorkflowPermissionConflict();
+    }
   }
 
   revoke(projectId, taskId, id) {
@@ -290,14 +328,30 @@ export class TaskPermissions {
         task.input_version !== item.input_version || ['paused', 'pause_requested', 'cancelled', 'completed'].includes(task.status)) {
       throw denied('EXECUTION_CLAIM_CLOSED', '当前接棒已暂停、结束或换版。');
     }
+    this.store.delegation?.guardAction(item.handoff_id, action);
     const workflow = this.execution.workflow(projectId, item.task_id);
+    // Grants are normally keyed by member. In a team, the same member can
+    // simultaneously hold a read-only specialty and a separate editor seat.
+    // Resolve the seat from the authenticated handoff, never from tool input.
+    const inTeam = item.session_scope?.startsWith('team:') === true;
+    const coordinator = inTeam && item.purpose === 'daily' &&
+      this.db.prepare('SELECT coordinator FROM team_assignments JOIN team_batches USING(batch_id) WHERE handoff_id=? AND member=? AND read_only=0')
+        .get(item.handoff_id, member)?.coordinator === 1;
+    const delegated=this.store.delegation?.access(item.handoff_id);
+    const teamReadOnly = inTeam && !coordinator || ['text','read'].includes(delegated);
+    if (teamReadOnly && action && action !== 'project_read') {
+      throw denied('TEAM_READ_ONLY', '此岗位只允许读取已授权资料、提交成果和回执。');
+    }
     if (action && action !== 'project_read' && workflow && isWorkflowAssistanceHandoff(this.store, item)) {
       throw denied('EXECUTOR_REQUIRED', '这是一条只分析问题的咨询交办。请通过正式交办执行项目变更。');
     }
     const executor = this.executor(projectId, item.task_id);
-    const isExecutor = executor === member && (workflow ?
+    // The original execute role still owns any surviving grants after a
+    // workflow ends. A different coordinator never inherits those grants.
+    const afterWorkflow = coordinator && ['completed', 'cancelled'].includes(workflow?.status);
+    const isExecutor = !teamReadOnly && executor === member && (afterWorkflow || (workflow ?
       item.purpose === 'workflow' && item.step === 'execute' && workflow.step === 'execute' && workflow.status === 'active' :
-      item.purpose === 'daily' && task.mode === 'daily');
+      item.purpose === 'daily' && task.mode === 'daily'));
     const restricted = this.config(projectId, item.task_id)?.executor_restricted === 1;
     if (restricted && (PROJECT_ACTIONS.has(action) || action === 'run_terminal_command' || action === 'write_external_file')) {
       if (!isExecutor) throw denied('EXECUTOR_REQUIRED', '此事项设置了专门的修改与测试授权，仅限当前执行者。');
@@ -306,7 +360,7 @@ export class TaskPermissions {
         throw denied('PROJECT_WRITE_GRANT_REQUIRED', '通用终端可以修改文件。请先在事项执行权限中授予当前执行者项目写入权限。');
       }
     }
-    return { item, executor, isExecutor, taskId: item.task_id };
+    return { item, executor, isExecutor, taskId: item.task_id, ...(teamReadOnly && { teamReadOnly }) };
   }
 
   context(projectId, member, body, supportsExternal = true) {
@@ -319,12 +373,12 @@ export class TaskPermissions {
     const { taskId, executor, isExecutor } = scope;
     const grants = this.rows(projectId, taskId, member).filter(row => !PROJECT_ACTIONS.has(row.kind) ||
       (isExecutor && row.path === this.directory(projectId)));
-    return { executor, isExecutor, grants: supportsExternal ? grants.map(visibleGrant) : [],
+    return { executor, isExecutor, ...(scope.teamReadOnly && { teamReadOnly: true }), grants: supportsExternal ? grants.map(visibleGrant) : [],
       workspaceToolPolicy: this.workspacePolicy(projectId, taskId), directory: this.directory(projectId) };
   }
 
   async reference(projectId, member, body, operation, signal, supportsExternal = true) {
-    const active = () => this.claim(projectId, member, body);
+    const active = () => this.claim(projectId, member, body, 'project_read');
     const { taskId } = active();
     const path = normalizeReferencePath(body.path);
     const directory = this.directory(projectId);
@@ -345,6 +399,9 @@ export class TaskPermissions {
     this.verifyReference(path, operation === 'list');
     const findGrant = () => this.rows(projectId, taskId, member).find(row =>
       row.access && referencePathAllows({ ...row, operation: row.access }, operation, path));
+    if (active().teamReadOnly && !findGrant()) {
+      throw denied('TEAM_READ_ONLY', '该资料尚未授权给本岗。请在事项授权中添加可读资料后再交办。');
+    }
     const requested = { member, path, kind: operation === 'list' ? 'directory' : 'file', access: operation };
     const canonicalGrant = async () => {
       const reference = await resolveReferencePath(path, { kind: requested.kind });
@@ -384,7 +441,7 @@ export class TaskPermissions {
 
   async project(projectId, member, body, operation, signal) {
     const startedAt = Date.now();
-    const action = { test: 'test', patch: 'project_write', read: 'project_read' }[operation];
+    const action = { test: 'test', patch: 'project_write', edit: 'project_write', read: 'project_read' }[operation];
     const { taskId, item } = this.claim(projectId, member, body, action);
     const directory = await this.requireDirectory(projectId);
     if (operation === 'patch' && body.changes?.length === 1) {
@@ -432,9 +489,10 @@ export class TaskPermissions {
     }
     try {
       this.store.operationReceipt(projectId, member, body.requestId);
-      return this.store.operation(projectId, member, body.requestId, kind, payload, () => {
+      const receipt = this.store.operation(projectId, member, body.requestId, kind, payload, () => {
         throw new HubError(409, 'REQUEST_ID_CONFLICT', '该请求 ID 已用于另一项操作。');
       });
+      if (operation !== 'edit' || !receipt.prepared) return receipt;
     } catch (error) {
       if (error.code !== 'OPERATION_NOT_FOUND') throw error;
     }
@@ -462,6 +520,47 @@ export class TaskPermissions {
     return { eventId, reported: eventId !== null };
   }
 
+  editProjectText({ projectId, taskId, item, member, body, kind, payload, directory, authorize }) {
+    const { requestId, oldText, newText, baseSha256 } = body;
+    if (typeof oldText !== 'string' || !oldText || typeof newText !== 'string' || oldText === newText ||
+        ![oldText, newText].every(text => text.isWellFormed() && !text.includes('\0')) ||
+        (baseSha256 !== undefined && !/^[a-f0-9]{64}$/.test(baseSha256))) {
+      throw new HubError(400, 'INVALID_PROJECT_EDIT', '请提供非空的原文和不同的替换文本。可选的原版 SHA-256 须为 64 位小写十六进制。');
+    }
+    const file = this.projectOperations.readProjectFile(directory, { path: body.path });
+    let change;
+    const prepare = () => {
+      if (baseSha256 !== undefined && baseSha256 !== file.sha256) {
+        throw new HubError(409, 'PROJECT_FILE_CHANGED', '项目文件已发生变化，请重新读取后再试。');
+      }
+      const start = file.text.indexOf(oldText);
+      if (start < 0 || file.text.indexOf(oldText, start + 1) >= 0) {
+        throw new HubError(409, 'PROJECT_EDIT_MATCH', '原文须在文件中恰好出现一次。请核对原文，或提供更长的上下文。');
+      }
+      const content = file.text.slice(0, start) + newText + file.text.slice(start + oldText.length);
+      change = { path: file.path, baseSha256: file.sha256, content };
+      return { prepared: true, before: file.sha256, after: createHash('sha256').update(content).digest('hex') };
+    };
+    // Recording the two digests before the filesystem write also protects a retry after a Hub restart.
+    const intent = this.store.operation(projectId, member, requestId, kind, payload, prepare);
+    if (!intent.prepared) return intent;
+    authorize();
+    if (file.sha256 === intent.before) {
+      if (!change) prepare();
+      this.projectOperations.applyPatch(directory, { changes: [change], authorize });
+    } else if (file.sha256 !== intent.after) {
+      throw new HubError(409, 'PROJECT_FILE_CHANGED', '项目文件已发生变化，请重新读取后再试。');
+    }
+    const result = { files: [{ path: file.path, sha256: intent.after }] };
+    this.store.transaction(() => {
+      this.db.prepare('UPDATE operations SET response=? WHERE project_id=? AND actor=? AND request_id=? AND kind=?')
+        .run(JSON.stringify(result), projectId, member, requestId, kind);
+      this.store.addTimeline({ projectId, taskId, handoffId: item.handoff_id, sender: member,
+        summary: '已局部修改项目文件 ' + file.path, kind: 'message', status: 'tool_operation', inputVersion: item.input_version });
+    });
+    return result;
+  }
+
   async performProject({ projectId, taskId, item, member, body, operation, action, kind, payload, signal,
     directory, findGrant, context, guarded, startedAt }) {
     let test;
@@ -475,6 +574,9 @@ export class TaskPermissions {
       requested, active: context, findGrant });
     const authorize = () => guarded(once);
     authorize();
+    if (operation === 'edit') {
+      return this.editProjectText({ projectId, taskId, item, member, body, kind, payload, directory, authorize });
+    }
     // The DeepSeek ACP client times out after 60 seconds, including any approval wait.
     const timeoutMs = member === 'deepseek' ? Math.max(1_000, 55_000 - (Date.now() - startedAt)) : undefined;
     const result = operation === 'patch' ? await this.projectOperations.applyPatch(directory, { changes: body.changes, authorize }) :

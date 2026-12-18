@@ -1,61 +1,89 @@
 # Our Future
 
-Our Future 是在 Windows 本机运行的 AI 协作工作台。你可以把项目关联到自己的目录，在同一事项里给 Codex、Antigravity 和 DeepSeek 派发任务，查看各自的交接、回执和待审批操作。工作台也支持群聊和分阶段审查。首次打开时，项目、事项和聊天记录均为空。三个助手按客户端名称显示，工作台只给出任务和工具所需的指令。
+本机多助手协作工作台 · Windows · 3.1.0
 
-## 启动桌面版
+把同一项目下的讨论、分工、文件和交付记录放在一起。在项目对话里可以单独提问、连续 @ 多位助手，也可以让负责人安排后续工作。需要明确验收标准时，进入专业协作，与总策划确认目标，按岗位方案或工作流推进。
 
-1. 安装 Node.js 24，并确认在 PowerShell 中运行 `node --version` 和 `npm.cmd --version` 都能看到版本号。
-2. 解压源码，双击根目录的 `Start-Our-Future-Desktop.cmd`。首次启动会下载锁定的前端依赖和 Electron，并构建界面。
-3. 打开左侧面板的「工作区」，添加一个已有的本地目录。再点「新建项目」，填写项目名称并选择刚添加的工作区。要让助手自动接单，先完成下面的本机接入。
+| 要做的事 | 去哪里 |
+| --- | --- |
+| 选一个目录，查看哪些助手能处理它 | 项目管理与目录关联 |
+| 发一条消息，安排多人协作 | 项目对话或日常群聊 |
+| 讨论需求，确认分工后推进 | 专业协作与岗位方案 |
+| 检查连接、模型和思考强度 | 中转站与事项输入区，具体选项取决于客户端 |
+| 查看协作申请、回执和受阻原因 | 我的收件箱与事项工具记录 |
 
-关窗后工作台会留在系统托盘。从托盘菜单选择退出，可一并停止本次启动的 Hub。桌面版把数据库和日志分别写入 `%APPDATA%\our-future-public-desktop\data\` 和 `%APPDATA%\our-future-public-desktop\logs\`。
+## 第一次使用
 
-## 用浏览器打开
+准备 Windows 10 或 11、Node.js 24 和随附的 npm。在 PowerShell 中用 `node --version` 和 `npm.cmd --version` 检查安装。把源码解压到可写目录，首次准备依赖需要联网。
 
-在仓库根目录运行以下命令。
+**先看演示**。在仓库根目录执行下面两行。演示使用独立的本机数据文件和动态端口，无需登录助手。按回车结束进程。
 
 ```powershell
-npm.cmd --prefix frontend ci
-npm.cmd --prefix frontend run build
-node backend/server.mjs
+node desktop/prepare.cjs
+node desktop/rolesWeb.cjs --demo
 ```
 
-打开终端打印的控制台启动链接。链接带有本次启动的操作者令牌，只应在自己的电脑使用。直接运行后端时，数据库默认为 `backend/data/hub.sqlite`。桌面版与这个入口默认各用一份数据库。按 Ctrl+C 可以停止终端里的 Hub。
+**开始使用**。双击以下任一入口。它们共用公开版资料库，首次会安装锁文件指定的依赖并构建前端。升级前请先退出旧版并备份[本地资料](PRIVACY.md)。
 
-Hub 默认监听 `127.0.0.1:4318`。如需同时运行另一份工作台，可在 PowerShell 中先设置 `$env:OUR_FUTURE_PORT = '0'`，让系统分配空闲端口。通过 `OUR_FUTURE_DB` 可以指定另一份数据库的绝对路径。
+| 入口 | 用途 |
+| --- | --- |
+| `Start-Our-Future.cmd` | 主控制台。已构建托盘时使用托盘，否则打开默认浏览器 |
+| `Start-Our-Future-Chat.cmd` | 直达日常群聊 |
+| `Start-Our-Future-Desktop.cmd` | 独立 Electron 窗口，首次还需下载 Electron |
+
+浏览器控制台模式下请保留命令窗口，输入 `R` 后回车重新打开，直接回车停止。可以运行 `.\Start-Our-Future.cmd --console` 跳过托盘。工作台内的隔离网页渲染与截图也需要 Electron。浏览器版用户如需该功能，在根目录运行 `node desktop/prepare.cjs --electron` 即可准备依赖。
+
+正式入口使用本机 `127.0.0.1:4318`。遇到端口冲突，请先查明占用进程，无需强制结束它。不要同时启动多个进程访问同一数据库。
 
 ## 接入自己的助手
 
-先在本机安装并登录需要使用的客户端。再在 Hub 的数据库旁创建 `hub.sqlite.integrations.json`。如果改过数据库名称，配置名为完整数据库文件名加 `.integrations.json`。只写准备接入的客户端，下面以 Codex 为例，把占位文字替换为本机可执行文件的绝对路径。Windows 路径在 JSON 中可以用正斜杠。
+源码不含账号、密钥和正式项目。请安装并登录要使用的客户端，用自己的测试目录开始。实际派发可能消耗额度，部分工具可修改已授权的文件。请先看[隐私与本地数据](PRIVACY.md)。
+
+### 本机客户端
+
+首次启动后退出，在 `%APPDATA%\our-future-public-desktop\data` 中创建 `hub.sqlite.integrations.json`。下面是只接入 Codex CLI 的示例，用本机实际可执行文件的绝对路径替换示例路径。请勿把此文件放进 Git。
 
 ```json
 {
   "codex": {
-    "executable": "<Codex CLI 可执行文件的绝对路径>"
+    "executable": "C:/Tools/Codex/codex.exe"
   }
 }
 ```
 
-Antigravity 对应 `antigravity.executable`，填写 `agy.exe` 的路径。DeepSeek 对应 `deepseek.executable`，填写 DeepSeek Harness 桌面程序的路径。保存后重启 Hub，打开项目的连接面板，核对各客户端状态和授权目录。
+其他客户端按需增加同级配置。`antigravity.executable` 指向 `agy.exe`，`deepseek.executable` 指向 DeepSeek Harness。需要在 Codex 桌面端归组时可再配置 `codex.desktop.codexHome`。DeepSeek 也提供[可选本机插件](backend/runtime/deepseek-native-plugin/README.md)。
 
-若要在原生桌面应用中归组会话，Codex 还可配置 `codex.desktop.codexHome`，并按面板提示授权目录。DeepSeek 提供可选的本机桥接插件，已归组会话的桌面派发使用 Hub 默认端口 4318。[DeepSeek 原生插件安装说明](backend/runtime/deepseek-native-plugin/README.md)
+重启后在工作台检查连接，创建项目并选择目录，再核对项目授权。客户端登录、桌面项目关联和可执行某项任务各有条件。部分客户端仅支持默认模型或不报告实际用量。
 
-## 代码目录与测试
+### 其他可选功能
 
-| 目录 | 内容 |
-| --- | --- |
-| `backend/` | 本机 HTTP 服务、SQLite 存储、任务工作流、聊天和审批 |
-| `backend/runtime/` | 客户端适配器、MCP 通信和可选桌面插件 |
-| `frontend/` | React 和 TypeScript 控制台、群聊页面与 Vite 构建配置 |
-| `desktop/` | Electron 主进程、预加载桥接、托盘和 Hub 进程管理 |
+- **Gemini Tasks** 使用 Edge 或 Chrome 的独立浏览器资料目录。读取模型或派单时可能启动专用窗口。用自己的账号登录，若希望关闭自动拉起，可在启动前设置环境变量 `OUR_FUTURE_GEMINI_AUTO_LAUNCH` 为 `0`。不要对外开放浏览器调试端口。
+- **WorkBuddy** 的国内版和国际版分别配对。需要自行安装客户端并编译下面的桌面桥。只在信任的项目中启用配对。默认不自动为新项目配对，也不自动拉起客户端。可分别设置 `OUR_FUTURE_WORKBUDDY_AUTO_CONNECT`、`OUR_FUTURE_WORKBUDDY_AUTO_LAUNCH` 为 `1` 再启动。
+- **中转站** 的本机状态、用量计算和连接代码随仓库提供。独立运行的外部中转服务、特定客户端和账号没有随附。依赖它们的功能仅在本机完成配置后可用。
 
-在仓库根目录可运行以下检查。空库测试使用临时目录，检查首次启动和重启后的项目、工作区、消息和任务数量。
+### 编译 Windows 扩展
+
+安装 .NET 8 SDK 和 Windows 桌面运行时后，分别在根目录运行需要的命令。构建脚本只在本机生成运行文件，桌面桥会登记本次构建的校验值。
 
 ```powershell
-node --test backend/clean-start.test.mjs
-npm.cmd --prefix desktop test
+.\desktop\tray-source\build.cmd
+.\workbuddy-bridge\build.cmd
 ```
 
-## 许可证
+## 开发与验证
 
-项目源码采用 [MIT 许可证](LICENSE)。客户端由使用者单独安装，各第三方依赖沿用其自身许可证。
+`frontend` 为 React 界面，`backend` 为 Node.js 与 SQLite 服务，`desktop` 包含启动器、托盘和 Electron 外壳，`relay-kit` 提供本机连接与计量组件，`workbuddy-bridge` 为 Windows 桌面桥源码。
+
+如需单独运行后端，在准备依赖后执行 `node backend/server.mjs --demo`。命令行服务默认使用 `backend/data`，与公开版桌面入口分开。可以在启动命令行服务前将 `OUR_FUTURE_PORT` 设置为 `0` 来分配空闲端口。终端打印的一次性访问链接请仅在本机打开。
+
+```powershell
+node desktop/prepare.cjs --electron
+npm.cmd --prefix frontend run build
+npm.cmd --prefix frontend test -- --maxWorkers=2 --testTimeout=90000
+node --no-warnings --test --test-concurrency=2 "backend/**/*.test.mjs" "backend/test-*.mjs" "desktop/test/*.test.mjs"
+node tools/check-public.mjs
+```
+
+如需运行包含两版 WorkBuddy 的本机模拟交办测试，请先完成桌面桥构建，再运行 `dotnet build .\workbuddy-bridge\tests\WorkBuddyAutomationChecks.csproj -c Release --configfile .\workbuddy-bridge\NuGet.Config`。托盘测试也需要先完成托盘构建。部分终端测试需要单独配置 Windows 隔离环境，未配置时会跳过。发布检查需要 Git 检出目录。建议在独立的测试环境中运行回归，避免将真实账号和资料带入测试。
+
+[贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [MIT 许可证](LICENSE)

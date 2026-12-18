@@ -25,7 +25,8 @@ test('only the current agent-local Hub is advertised and accepted, with actionab
     assert.deepEqual(plugin.inject, ['tools']);
     plugin.apply({ tools: { restrict(mask) { masks.push(mask); } } });
   } } } });
-  assert.deepEqual(masks, [{ allow: [] }]);
+  assert.deepEqual(masks, [{ allow: ['todo_write'] }]);
+  assert.equal(guard({ name: 'todo_write' }), undefined);
   const fullName = (scope, op) => `mcp__${scope}__${op}`;
   for (const op of [...HUB_RECEIPT_TOOLS, ...HUB_PERMISSION_TOOLS, 'control']) {
     assert.equal(guard({ name: fullName(server, op) }), undefined);

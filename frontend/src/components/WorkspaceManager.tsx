@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { FolderSearch, Plus } from 'lucide-react';
+import { FolderOpen, FolderSearch, Plus } from 'lucide-react';
+import { WorkbenchDialog } from './WorkbenchDialog';
 import type { DirectoryPickResult, WorkspaceSummary } from '../types/hub';
 
 interface WorkspaceManagerProps {
@@ -87,13 +88,8 @@ export function WorkspaceManager({
   };
 
   return (
+    <WorkbenchDialog title="工作区管理" icon={FolderOpen} onClose={onClose} busy={saving || picking}>
     <section className="inline-create-form workspace-manager" aria-label="工作区管理">
-      <div className="form-header-mini">
-        <strong>工作区</strong>
-        <button type="button" className="ghost-link-btn" onClick={onClose} disabled={saving || picking}>
-          关闭
-        </button>
-      </div>
       {loading && <p className="workspace-note" role="status">正在读取工作区…</p>}
       {loadError && (
         <div className="inline-alert inline-alert-error" role="alert">
@@ -193,5 +189,6 @@ export function WorkspaceManager({
         </button>
       )}
     </section>
+    </WorkbenchDialog>
   );
 }

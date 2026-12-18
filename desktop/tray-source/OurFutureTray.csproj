@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <AssemblyName>OurFutureTray</AssemblyName>
+    <RootNamespace>OurFutureTray</RootNamespace>
+    <Product>主工作台</Product>
+    <Title>主工作台</Title>
+    <Description>打开和管理这台电脑上的主工作台</Description>
+    <ApplicationIcon>OurFuture.ico</ApplicationIcon>
+    <Version>3.1.0</Version>
+    <DebugType>none</DebugType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>

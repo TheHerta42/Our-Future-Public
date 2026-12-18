@@ -1,15 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { canReturnWorkflowToExecute } from './workflow.mjs';
+import { canReturnWorkflowToExecute, STAGES } from './workflow.mjs';
 import { handoffMessage } from './receipt.mjs';
+import { MEMBER_PERSONAS } from './personas.mjs';
+import { deliveryBadge } from './team-delivery-view.mjs';
 import { isModelId } from './model-id.mjs';
+import { cloudTimedOut } from './cloud-progress.mjs';
+import { acceptsEffort } from './reasoning.mjs';
+import { DESKTOP_MEMBERS, DESKTOP_MEMBER_NAMES, isDesktopMember, isDesktopModelId } from './desktop-members.mjs';
 
-export const ASSISTANTS = ['codex', 'antigravity', 'deepseek'];
-export const ASSISTANT_NAMES = Object.freeze({
-  codex: 'Codex',
-  antigravity: 'Antigravity',
-  deepseek: 'DeepSeek',
-});
+export const ASSISTANTS = ['codex', 'antigravity', 'deepseek', 'gemini'];
+export const ASSISTANT_NAMES = { ...Object.fromEntries(Object.entries(MEMBER_PERSONAS).map(([member, persona]) => [member, persona.name])), ...DESKTOP_MEMBER_NAMES };
 export const DAILY_ROOM = 'our-future-daily';
 
 export function canWithdrawDailyHandoff(kind, purpose, sender, status) {
@@ -81,11 +82,23 @@ const schema = `
     input_version TEXT NOT NULL DEFAULT 'v1',
     member_models TEXT NOT NULL DEFAULT '{}',
     initial_member_models TEXT,
+    member_efforts TEXT NOT NULL DEFAULT '{}',
+    initial_member_efforts TEXT,
     revision INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     archived_at TEXT,
     PRIMARY KEY (project_id, task_id)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS project_dispatch_exclusions (
+    project_id TEXT NOT NULL REFERENCES projects(project_id), member TEXT NOT NULL,
+    PRIMARY KEY(project_id,member)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS task_solo_mode (
+    project_id TEXT NOT NULL, task_id TEXT NOT NULL, scope TEXT NOT NULL CHECK(scope IN ('text','read','edit','work')),
+    PRIMARY KEY(project_id,task_id), FOREIGN KEY(project_id,task_id) REFERENCES tasks(project_id,task_id)
   ) STRICT;
 
   CREATE TABLE IF NOT EXISTS evidence (
@@ -125,7 +138,9 @@ const schema = `
     summary TEXT,
     evidence_ids TEXT NOT NULL DEFAULT '[]',
     requested_model TEXT,
+    session_scope TEXT NOT NULL DEFAULT 'shared',
     model_override INTEGER NOT NULL DEFAULT 0,
+    effort_override TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     UNIQUE (project_id, recipient, seq),
@@ -263,6 +278,10 @@ const DISPATCH_FAILURE_CODES = new Set([
   'provider_turn_incomplete',
   'model_unavailable',
   'model_switch_rejected',
+  'provider_reasoning_effort_unavailable',
+  'gemini_slot_held','gemini_web_unconfirmed',
+  'gemini_tasks_load_timeout', 'gemini_tasks_editor_timeout', 'gemini_tasks_send_timeout',
+  'gemini_context_too_long', 'gemini_read_context_changed', 'gemini_not_sent', 'gemini_model_unavailable', 'gemini_login_required', 'dispatch_not_claimed',
   'model_unconfirmed',
 ]);
 
@@ -278,11 +297,32 @@ export function normalizeMemberModels(value = {}) {
   objectPayload(value);
   const models = {};
   for (const member of Object.keys(value).sort()) {
-    if (!ASSISTANTS.includes(member)) throw new HubError(400, 'INVALID_MEMBER', '请选择项目中的助手。');
-    const model = validateModelId(value[member]);
+    if (!ASSISTANTS.includes(member) && !isDesktopMember(member)) throw new HubError(400, 'INVALID_MEMBER', '请选择项目中的助手。');
+    const model = validateMemberModel(member, value[member]);
     if (model !== null) models[member] = model;
   }
   return models;
+}
+
+export function normalizeMemberEfforts(value = {}) {
+  objectPayload(value);
+  const result = {};
+  for (const member of Object.keys(value).sort()) {
+    if (value[member] === null && (ASSISTANTS.includes(member) || isDesktopMember(member))) continue;
+    if (!acceptsEffort(member, value[member])) {
+      throw new HubError(400, 'INVALID_EFFORT', '请从当前助手的模型选项中重新选择思考强度。');
+    }
+    result[member] = value[member];
+  }
+  return result;
+}
+
+export function validateMemberModel(member, value) {
+  const model = validateModelId(value);
+  if (model !== null && isDesktopMember(member) && !isDesktopModelId(member, model)) {
+    throw new HubError(400, 'INVALID_MODEL', '请选择该桌面助手自己的模型。');
+  }
+  return model;
 }
 
 export class HubError extends Error {
@@ -317,6 +357,13 @@ function uniqueIds(values, field, limit = 100) {
   return [...new Set(values.map(value => requireId(value, field)))];
 }
 
+function normalizeExclusions(value) {
+  const members = uniqueIds(value,'excludedMembers',6).sort();
+  if (members.some(id=>!ASSISTANTS.includes(id) && !isDesktopMember(id)))
+    throw new HubError(400,'INVALID_MEMBER','请选择工作台已有的助手。');
+  return members;
+}
+
 function normalizeProjectTags(value) {
   if (!Array.isArray(value) || value.length > 50 || value.some(tag => typeof tag !== 'string')) {
     throw new HubError(400, 'INVALID_TAGS', 'Tags must be an array of up to 50 strings');
@@ -346,8 +393,11 @@ function metadataPayload(value, fields = []) {
   return body;
 }
 
-function launchInstructions(title, goal) {
-  return goal || `开始事项「${title}」。请用 finish 提交会话就绪回执，填写 outcome=complete、result.body=已就绪，等待后续要求。此事项暂未填写目标，等下一条交办再开始具体工作。`;
+export function launchInstructions(title, goal, desktop = false) {
+  if (goal) return goal;
+  const ready = desktop ? '请回复“已就绪”。' :
+    '请用 finish 提交会话就绪回执，填写 outcome=complete、result.body=已就绪，等待后续要求。';
+  return `开始事项「${title}」。${ready}此事项暂未填写目标，等下一条交办再开始具体工作。`;
 }
 
 function canonical(value) {
@@ -360,6 +410,12 @@ function canonical(value) {
 
 function hash(value) {
   return createHash('sha256').update(value).digest('hex');
+}
+
+// Recompute the same digest for historical submit_evidence records without
+// trusting a filename, timestamp, or a model-provided ID as proof of origin.
+export function operationFingerprint(payload) {
+  return hash(JSON.stringify(canonical(payload)));
 }
 
 function sameScope(row, projectId, taskId) {
@@ -440,7 +496,7 @@ function evidencePurpose(body, ref) {
 }
 
 // Mailbox reads have already been scoped to their recipient. Prefer the published text on older receipts.
-const receiptColumns = `r.preview AS receipt_preview, r.submitted_at AS receipt_at,
+const receiptColumns = `r.preview AS receipt_preview, r.submitted_at AS receipt_at, r.deliver_to AS receipt_recipient,
   CASE WHEN r.preview IS NULL AND json_valid(r.body) THEN json_extract(r.body,'$.outcome') END AS legacy_outcome,
   CASE WHEN r.preview IS NULL AND r.handoff_id IS NOT NULL THEN COALESCE(
     (SELECT event.summary FROM timeline_events event WHERE event.handoff_id=h.handoff_id AND event.kind='receipt'
@@ -470,6 +526,12 @@ export class HubStore {
         const projects = this.db.prepare('PRAGMA table_info(projects)').all();
         const tasks = this.db.prepare('PRAGMA table_info(tasks)').all();
         const handoffs = this.db.prepare('PRAGMA table_info(handoffs)').all();
+        if (!tasks.some(column => column.name === 'gemini_slot')) {
+          this.db.exec(`ALTER TABLE tasks ADD COLUMN gemini_slot TEXT CHECK (gemini_slot IN ('edge','chrome'));
+            INSERT OR IGNORE INTO project_members(project_id,member_id)
+            SELECT project_id,'gemini' FROM project_members WHERE member_id IN ('codex','antigravity','deepseek')
+            GROUP BY project_id HAVING count(*)=3`);
+        }
         if (!projects.some(column => column.name === 'revision')) {
           this.db.exec('ALTER TABLE projects ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
         }
@@ -485,8 +547,20 @@ export class HubStore {
         if (!tasks.some(column => column.name === 'initial_member_models')) {
           this.db.exec('ALTER TABLE tasks ADD COLUMN initial_member_models TEXT');
         }
+        if (!tasks.some(column => column.name === 'member_efforts')) {
+          this.db.exec("ALTER TABLE tasks ADD COLUMN member_efforts TEXT NOT NULL DEFAULT '{}'");
+        }
+        if (!tasks.some(column => column.name === 'initial_member_efforts')) {
+          this.db.exec('ALTER TABLE tasks ADD COLUMN initial_member_efforts TEXT');
+        }
+        if (!handoffs.some(column => column.name === 'effort_override')) {
+          this.db.exec('ALTER TABLE handoffs ADD COLUMN effort_override TEXT');
+        }
         if (!handoffs.some(column => column.name === 'requested_model')) {
           this.db.exec('ALTER TABLE handoffs ADD COLUMN requested_model TEXT');
+        }
+        if (!handoffs.some(column => column.name === 'session_scope')) {
+          this.db.exec("ALTER TABLE handoffs ADD COLUMN session_scope TEXT NOT NULL DEFAULT 'shared'");
         }
         if (!handoffs.some(column => column.name === 'model_override')) {
           this.db.exec(`ALTER TABLE handoffs ADD COLUMN model_override INTEGER NOT NULL DEFAULT 0;
@@ -590,7 +664,7 @@ export class HubStore {
       WHERE e.event_id > ? AND p.archived_at IS NULL AND t.archived_at IS NULL
         AND (e.input_version IS NULL OR e.input_version = t.input_version)
         AND (
-          (a.phase = 'done' AND e.status <> 'cancelled' AND (h.purpose IS NOT 'workflow' OR (h.step = 'approve' AND
+          (a.phase = 'done' AND e.status <> 'cancelled' AND (e.status = 'gemini_fetched' OR h.purpose IS NOT 'workflow' OR (h.step = 'approve' AND
             (CASE WHEN json_valid(r.body) THEN json_extract(r.body, '$.outcome') END) = 'complete')))
           OR (a.phase = 'waiting' AND (
             (e.status = 'tool_blocked' AND h.status NOT IN ('completed','superseded','cancelled')
@@ -606,6 +680,7 @@ export class HubStore {
             OR (e.status IN ('waiting_login', 'failed') AND o.state = 'failed'
               AND (e.status = 'waiting_login') = (o.last_error IS 'provider_authentication_required'))
             OR (e.status IN ('budget_paused', 'reconciling') AND e.status = o.state)
+            OR (e.status='session_retry_paused' AND o.state='failed' AND o.last_error='provider_session_busy')
           ))
         )
       ORDER BY e.event_id LIMIT ?
@@ -624,7 +699,7 @@ export class HubStore {
   recordOperation(projectId, actor, requestId, kind, payload, fn) {
     this.requireProject(projectId, actor);
     requireId(requestId, 'requestId');
-    const fingerprint = hash(JSON.stringify(canonical(payload)));
+    const fingerprint = operationFingerprint(payload);
     const existing = this.db.prepare(`
       SELECT kind, fingerprint, response FROM operations
       WHERE project_id = ? AND actor = ? AND request_id = ?
@@ -657,7 +732,7 @@ export class HubStore {
   }
 
   registerProject({
-    projectId, title, description = '', workspaceLabel = '', workspaceId, members = ASSISTANTS, tags,
+    projectId, title, description = '', workspaceLabel = '', workspaceId, members = ASSISTANTS, tags, excludedMembers,
   }) {
     requireId(projectId, 'projectId');
     requireText(title, 'project title', 200);
@@ -666,6 +741,7 @@ export class HubStore {
       throw new HubError(400, 'INVALID_REQUEST', 'Invalid project description or workspace label');
     }
     if (workspaceId !== undefined) requireId(workspaceId, 'workspaceId');
+    const excluded = excludedMembers===undefined ? [] : normalizeExclusions(excludedMembers);
     const memberIds = uniqueIds(members, 'project member').sort();
     if (memberIds.some(member => !ASSISTANTS.includes(member))) {
       throw new HubError(400, 'INVALID_REQUEST', 'Unknown assistant member');
@@ -680,6 +756,7 @@ export class HubStore {
       if (result.changes) {
         const insert = this.db.prepare('INSERT INTO project_members (project_id, member_id) VALUES (?, ?)');
         for (const member of memberIds) insert.run(projectId, member);
+        for (const id of excluded) this.db.prepare('INSERT INTO project_dispatch_exclusions VALUES(?,?)').run(projectId,id);
         if (workspaceId !== undefined) this.setProjectWorkspace(projectId, workspaceId);
         if (normalizedTags?.length) this.writeProjectTags(projectId, normalizedTags);
       } else {
@@ -687,6 +764,7 @@ export class HubStore {
         if (project.title !== title || project.description !== description
           || project.workspace_label !== workspaceLabel
           || (workspaceId !== undefined && this.projectWorkspace(projectId)?.workspace_id !== workspaceId)
+          || (excludedMembers!==undefined && JSON.stringify(this.excludedMembers(projectId))!==JSON.stringify(excluded))
           || JSON.stringify(this.projectMembers(projectId).sort()) !== JSON.stringify(memberIds)) {
           throw new HubError(409, 'PROJECT_CONFLICT', 'The project ID already identifies a different project');
         }
@@ -734,7 +812,7 @@ export class HubStore {
   }
 
   createTask({
-    projectId, taskId, title, goal = '', initiator = 'user', inputVersion = 'v1', currentOwner = initiator, launchMembers, workflow, memberModels,
+    projectId, taskId, title, goal = '', initiator = 'user', inputVersion = 'v1', currentOwner = initiator, launchMembers, workflow, memberModels, memberEfforts, geminiSlot = null,
   }, { startWorkflow, initializePermissions } = {}) {
     requireId(taskId, 'taskId');
     requireId(inputVersion, 'inputVersion');
@@ -745,7 +823,7 @@ export class HubStore {
       if (launchMembers !== undefined) {
         throw new HubError(400, 'INVALID_REQUEST', '新建工作流事项时请选择岗位，日常助手启动选项不适用。');
       }
-      if (Object.keys(workflow).some(key => key !== 'roles' && key !== 'autoFinalize') ||
+      if (Object.keys(workflow).some(key => !['roles', 'autoFinalize', 'sessionPolicy', 'sessionGroups', 'stageModels', 'stageEfforts'].includes(key)) ||
           (workflow.autoFinalize !== undefined && typeof workflow.autoFinalize !== 'boolean')) {
         throw new HubError(400, 'INVALID_REQUEST', '工作流创建选项无效。');
       }
@@ -755,22 +833,32 @@ export class HubStore {
     const members = launchMembers === undefined ? [] : uniqueIds(launchMembers, 'launch member').sort();
     const models = normalizeMemberModels(memberModels);
     const storedModels = JSON.stringify(models);
+    const efforts = normalizeMemberEfforts(memberEfforts);
+    const storedEfforts = JSON.stringify(efforts);
+    if (geminiSlot !== null && !['edge', 'chrome'].includes(geminiSlot)) throw new HubError(400, 'INVALID_SLOT', '请选择有效的Gemini账号。');
     return this.transaction(() => {
       this.requireProject(projectId, initiator, { active: true });
-      this.requireProject(projectId, currentOwner, { active: true });
-      for (const member of Object.keys(models)) this.requireProject(projectId, member);
+      for (const member of new Set([...Object.keys(models), ...Object.keys(efforts)])) this.requireProject(projectId, member);
       const existing = this.db.prepare('SELECT * FROM tasks WHERE project_id = ? AND task_id = ?')
         .get(projectId, taskId);
+      if (!existing) for(const id of [currentOwner,...members,...Object.values(workflow?.roles ?? {})]) this.requireDispatchAllowed(projectId,id);
+      if (isDesktopMember(currentOwner)) {
+        if (!existing) this.requireDesktopPairing(projectId, currentOwner);
+      } else {
+        this.requireProject(projectId, currentOwner, { active: true });
+      }
       if (existing?.archived_at) throw new HubError(409, 'TASK_ARCHIVED', '此事项已删除，请先恢复。');
-      if (existing && (existing.initial_member_models ?? existing.member_models) !== storedModels) {
+      if (existing && existing.gemini_slot !== geminiSlot) throw new HubError(409, 'TASK_CONFLICT', '此事项已使用另一个云端账号创建。');
+      if (existing && ((existing.initial_member_models ?? existing.member_models) !== storedModels ||
+          (existing.initial_member_efforts ?? existing.member_efforts) !== storedEfforts)) {
         throw new HubError(409, 'TASK_CONFLICT', '此事项已使用另一组模型设置创建。');
       }
       const insertTask = () => {
         const now = new Date().toISOString();
         this.db.prepare(`
-          INSERT INTO tasks (project_id, task_id, title, goal, initiator, current_owner, input_version, member_models, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(projectId, taskId, title, goal, initiator, currentOwner, inputVersion, storedModels, now, now);
+          INSERT INTO tasks (project_id, task_id, title, goal, initiator, current_owner, input_version, member_models, member_efforts, gemini_slot, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(projectId, taskId, title, goal, initiator, currentOwner, inputVersion, storedModels, storedEfforts, geminiSlot, now, now);
         this.db.prepare('UPDATE projects SET updated_at = ? WHERE project_id = ?').run(now, projectId);
         return now;
       };
@@ -786,19 +874,34 @@ export class HubStore {
       } else if (existing.title !== title || existing.goal !== goal || existing.initiator !== initiator) {
         throw new HubError(409, 'TASK_CONFLICT', 'The task ID already identifies a different task');
       }
+      initializePermissions?.({ existing: Boolean(existing) });
       if (members.length) {
         const requestId = `task-launch-${hash(taskId)}`;
         this.recordOperation(projectId, 'user', requestId, 'initial_task_launch', { taskId, members }, () => {
           if (existing) throw new HubError(409, 'TASK_ALREADY_EXISTS', '请在已有事项的公开群中交办。');
-          return { handoffs: members.map(recipient => this.sendInTransaction(projectId, taskId, 'user', {
-            requestId: `${requestId}-${recipient}`, kind: 'assignment', recipient, body: launchInstructions(title, goal),
+          const ordered = members.includes(currentOwner) ? [currentOwner, ...members.filter(member => member !== currentOwner)] : members;
+          const handoffs = ordered.map(recipient => this.sendInTransaction(projectId, taskId, 'user', {
+            requestId: `${requestId}-${recipient}`, kind: 'assignment', recipient, body: launchInstructions(title, goal, isDesktopMember(recipient)),
             summary: `在项目内启动「${title}」`, visibility: 'public', expectedVersion: inputVersion,
-          }).handoffId) };
+          }).handoffId);
+          if (goal && initiator==='user' && handoffs.length===1) {
+            this.delegation?.registerTask(this.requireTask(projectId,taskId,'user'),
+              this.db.prepare('SELECT * FROM handoffs WHERE handoff_id=?').get(handoffs[0]));
+          }
+          return { handoffs };
         });
       }
-      initializePermissions?.({ existing: Boolean(existing) });
       return this.getTask(projectId, taskId);
     });
+  }
+
+  requireDesktopPairing(projectId, member) {
+    if (this.workBuddyBlocked?.(projectId, member)) {
+      throw new HubError(409, 'WORKBUDDY_DEVICE_UNVERIFIED', `${ASSISTANT_NAMES[member]} 的本机设备未通过验证，请先在中转站核对。`);
+    }
+    if (this.workBuddyPaired?.(projectId, member) !== true) {
+      throw new HubError(409, 'WORKBUDDY_NOT_PAIRED', `请先为本项目配对 ${ASSISTANT_NAMES[member]} 桌面桥。`);
+    }
   }
 
   /** 操作者确认「整理我的需求」后写回当前事项目标。 */
@@ -817,9 +920,9 @@ export class HubStore {
     requireId(projectId, 'projectId');
     const row = this.db.prepare('SELECT * FROM projects WHERE project_id = ?').get(projectId);
     if (!row) throw new HubError(404, 'PROJECT_NOT_FOUND', 'Project not found');
-    if (actor !== 'user' && !this.db.prepare(`
-      SELECT 1 FROM project_members WHERE project_id = ? AND member_id = ?
-    `).get(projectId, actor)) {
+    const authorized = actor === 'user' || (isDesktopMember(actor) ? this.workBuddyPaired?.(projectId, actor) === true :
+      this.db.prepare('SELECT 1 FROM project_members WHERE project_id=? AND member_id=?').get(projectId, actor));
+    if (!authorized) {
       throw new HubError(403, 'FORBIDDEN', 'This member cannot access this project');
     }
     if (row.archived_at && (active || actor !== 'user')) {
@@ -869,8 +972,9 @@ export class HubStore {
   }
 
   editProject(projectId, payload) {
-    const body = metadataPayload(payload, ['title', 'description']);
-    if (!Object.hasOwn(body, 'title') && !Object.hasOwn(body, 'description')) {
+    const body = metadataPayload(payload, ['title', 'description','excludedMembers']);
+    const excluded = body.excludedMembers===undefined ? undefined : normalizeExclusions(body.excludedMembers);
+    if (!Object.hasOwn(body, 'title') && !Object.hasOwn(body, 'description') && !excluded) {
       throw new HubError(400, 'INVALID_REQUEST', '请输入项目名称或简介。');
     }
     const title = Object.hasOwn(body, 'title') ? requireText(body.title, 'project title', 200).trim() : undefined;
@@ -881,7 +985,20 @@ export class HubStore {
     return this.transaction(() => {
       const project = this.requireProject(projectId, 'user', { active: true });
       this.verifyMetadataRevision(project, body.expectedRevision, () => this.projectSummary(project));
-      if ((title !== undefined && title !== project.title) || (description !== undefined && description !== project.description)) {
+      const previous=this.excludedMembers(projectId);
+      const changed=excluded && JSON.stringify(excluded)!==JSON.stringify(previous);
+      if (changed) {
+        for(const member of excluded.filter(id=>!previous.includes(id))) {
+          const pending=this.db.prepare(`SELECT 1 FROM handoffs h JOIN tasks t USING(project_id,task_id)
+            WHERE h.project_id=? AND h.recipient=? AND h.kind='assignment' AND t.archived_at IS NULL
+            AND h.status IN ('queued','claimed','pause_requested') LIMIT 1`).get(projectId,member);
+          if(pending) throw new HubError(409,'MEMBER_HAS_ASSIGNMENTS',ASSISTANT_NAMES[member]+' 仍有未结束的交办。请先处理这条交办再排除。');
+        }
+        this.db.prepare('DELETE FROM project_dispatch_exclusions WHERE project_id=?').run(projectId);
+        const add=this.db.prepare('INSERT INTO project_dispatch_exclusions VALUES(?,?)');
+        for (const id of excluded) add.run(projectId,id);
+      }
+      if (changed || (title !== undefined && title !== project.title) || (description !== undefined && description !== project.description)) {
         this.db.prepare(`UPDATE projects SET title=?,description=?,revision=revision+1,updated_at=? WHERE project_id=?`)
           .run(title ?? project.title, description ?? project.description, new Date().toISOString(), projectId);
       }
@@ -910,6 +1027,21 @@ export class HubStore {
   }
 
   editTask(projectId, taskId, payload) {
+    if (payload && Object.hasOwn(payload,'soloScope')) {
+      const {soloScope,expectedRevision}=metadataPayload(payload,['soloScope']);
+      if (soloScope!==null && !['text','read','edit','work'].includes(soloScope)) throw new HubError(400,'INVALID_SOLO_SCOPE','独立完成的范围无效。');
+      return this.transaction(()=>{
+        const task=this.requireTask(projectId,taskId,'user',{active:true});
+        this.verifyMetadataRevision(task,expectedRevision,()=>this.taskSummary(task,'user'));
+        if(task.mode!=='daily') throw new HubError(409,'NOT_DAILY','请在项目对话中设置独立完成。');
+        if(this.soloScope(projectId,taskId)!==soloScope) {
+          if(soloScope) this.db.prepare('INSERT INTO task_solo_mode VALUES (?,?,?) ON CONFLICT(project_id,task_id) DO UPDATE SET scope=excluded.scope').run(projectId,taskId,soloScope);
+          else this.db.prepare('DELETE FROM task_solo_mode WHERE project_id=? AND task_id=?').run(projectId,taskId);
+          this.bumpTask(projectId,taskId);
+        }
+        return this.getTask(projectId,taskId);
+      });
+    }
     const body = metadataPayload(payload, ['title']);
     const title = requireText(body.title, 'task title', 200).trim();
     return this.transaction(() => {
@@ -924,23 +1056,32 @@ export class HubStore {
   }
 
   setTaskMemberModel(projectId, taskId, payload) {
-    const body = metadataPayload(payload, ['member', 'model', 'requestId']);
-    if (!ASSISTANTS.includes(body.member) || !Object.hasOwn(body, 'model')) {
+    const body = metadataPayload(payload, ['member', 'model', 'effort', 'requestId']);
+    if ((!ASSISTANTS.includes(body.member) && !isDesktopMember(body.member)) || !Object.hasOwn(body, 'model')) {
       throw new HubError(400, 'INVALID_REQUEST', '请选择成员和模型。');
     }
-    const model = validateModelId(body.model);
+    const model = validateMemberModel(body.member, body.model);
+    if (body.effort !== undefined) normalizeMemberEfforts({ [body.member]: body.effort });
     this.operation(projectId, 'user', body.requestId, 'set_task_member_model', { taskId, body }, () => {
       const task = this.requireTask(projectId, taskId, 'user', { active: true });
       this.requireProject(projectId, body.member, { active: true });
       this.verifyMetadataRevision(task, body.expectedRevision, () => this.taskSummary(task, 'user'));
       const models = JSON.parse(task.member_models);
-      if ((models[body.member] ?? null) !== model) {
+      const efforts = JSON.parse(task.member_efforts);
+      const modelChanged = (models[body.member] ?? null) !== model;
+      // A different model never inherits a setting it may not support.
+      const effort = body.effort === undefined ? (modelChanged ? null : efforts[body.member] ?? null) : body.effort;
+      if (modelChanged || (efforts[body.member] ?? null) !== effort) {
         if (model === null) delete models[body.member];
         else models[body.member] = model;
+        if (effort === null) delete efforts[body.member];
+        else efforts[body.member] = effort;
         this.db.prepare(`UPDATE tasks SET initial_member_models=COALESCE(initial_member_models,member_models),
-          member_models=? WHERE project_id=? AND task_id=?`).run(JSON.stringify(models), projectId, taskId);
+          initial_member_efforts=COALESCE(initial_member_efforts,member_efforts),
+          member_models=?,member_efforts=? WHERE project_id=? AND task_id=?`)
+          .run(JSON.stringify(models), JSON.stringify(efforts), projectId, taskId);
         // An in-flight runner already owns its model. Updating a failed handoff does not enqueue a retry.
-        this.db.prepare(`UPDATE handoffs AS h SET requested_model=?,model_override=0 WHERE project_id=? AND task_id=?
+        if (modelChanged) this.db.prepare(`UPDATE handoffs AS h SET requested_model=?,model_override=0,effort_override=NULL WHERE project_id=? AND task_id=?
           AND recipient=? AND kind='assignment' AND input_version=? AND status IN ('queued','paused','waiting_rebind')
           AND EXISTS (SELECT 1 FROM outbox o WHERE o.handoff_id=h.handoff_id AND (o.state='failed' OR
             (h.model_override=0 AND o.state IN ('queued','paused','waiting_session','budget_paused'))))`)
@@ -985,10 +1126,12 @@ export class HubStore {
       if (goal === task.goal) return this.taskSummary(task, 'user');
       this.assertIdleMetadataScope(projectId, taskId);
       this.db.prepare('UPDATE tasks SET goal=? WHERE project_id=? AND task_id=?').run(goal, projectId, taskId);
-      this.db.prepare(`UPDATE handoffs SET body=? WHERE project_id=? AND task_id=? AND input_version=? AND status='queued'
+      this.db.prepare(`UPDATE handoffs SET body=CASE WHEN recipient IN ('workbuddy','workbuddy-intl') THEN ? ELSE ? END
+        WHERE project_id=? AND task_id=? AND input_version=? AND status='queued'
         AND handoff_id IN (SELECT j.value FROM operations op, json_each(op.response,'$.handoffs') j
           WHERE op.project_id=? AND op.actor='user' AND op.kind='initial_task_launch' AND op.request_id=?)`)
-        .run(launchInstructions(task.title, goal), projectId, taskId, task.input_version, projectId, `task-launch-${hash(taskId)}`);
+        .run(launchInstructions(task.title, goal, true), launchInstructions(task.title, goal), projectId, taskId,
+          task.input_version, projectId, `task-launch-${hash(taskId)}`);
       this.bumpTask(projectId, taskId);
       if (announce) {
         this.addTimeline({
@@ -1007,16 +1150,46 @@ export class HubStore {
     this.db.prepare('UPDATE projects SET updated_at = ? WHERE project_id = ?').run(now, projectId);
   }
 
+  excludedMembers(project) {
+    return this.db.prepare('SELECT member FROM project_dispatch_exclusions WHERE project_id=? ORDER BY member').all(project).map(r=>r.member);
+  }
+
+  isExcluded(project,member) {
+    return typeof member==='string' && !!this.db.prepare('SELECT 1 FROM project_dispatch_exclusions WHERE project_id=? AND member=?').get(project,member);
+  }
+
+  requireDispatchAllowed(project,member) {
+    if(this.isExcluded(project,member)) throw new HubError(409,'PROJECT_MEMBER_EXCLUDED',ASSISTANT_NAMES[member]+' 已在本项目中排除。可到「管理项目」调整。');
+  }
+
+  requireCloudAccount(task,expected) {
+    const slot=task.gemini_slot ?? this.delegation?.activeSlot() ?? 'edge';
+    if(expected!==undefined && expected!==slot)
+      throw new HubError(409,'CLOUD_SLOT_CHANGED','云端账号已变更，请刷新核对后再发送。本条尚未派发。');
+    if(this.cloudHeld?.(slot))
+      throw new HubError(409,'CLOUD_SLOT_HELD','此云端账号有交办待核对。保留原单，请选用其他可用账号。');
+    return slot;
+  }
+
+  soloScope(project,task) {
+    return this.db.prepare('SELECT scope FROM task_solo_mode WHERE project_id=? AND task_id=?').get(project,task)?.scope ?? null;
+  }
+
   projectMembers(projectId) {
     const rows = this.db.prepare('SELECT member_id FROM project_members WHERE project_id = ?').all(projectId);
     const members = new Set(rows.map(row => row.member_id));
     return ASSISTANTS.filter(member => members.has(member));
   }
 
-  projectSummary(row) {
+  projectSummary(row,actor='user') {
     const { count, latest } = this.db.prepare('SELECT count(*) AS count, max(updated_at) AS latest FROM tasks WHERE project_id = ? AND archived_at IS NULL')
       .get(row.project_id);
     const workspace = this.projectWorkspace(row.project_id);
+    const excludedMembers=this.excludedMembers(row.project_id);
+    const latestTask=actor==='user' && count ? this.db.prepare(`SELECT title FROM tasks WHERE project_id=? AND archived_at IS NULL
+      ORDER BY updated_at DESC,rowid DESC LIMIT 1`).get(row.project_id) : null;
+    const directory=actor==='user' && this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_connections'").get()
+      ? this.db.prepare('SELECT directory FROM project_connections WHERE project_id=?').get(row.project_id)?.directory : null;
     return {
       projectId: row.project_id,
       title: row.title,
@@ -1025,7 +1198,11 @@ export class HubStore {
       ...(workspace && { workspaceId: workspace.workspace_id }),
       tags: this.projectTags(row.project_id),
       taskCount: count,
-      activeMembers: this.projectMembers(row.project_id),
+      activeMembers: this.projectMembers(row.project_id).filter(id=>!excludedMembers.includes(id)),
+      ...(actor==='user' && excludedMembers.length && {excludedMembers}),
+      ...(latestTask && {recentTaskTitle:latestTask.title}),
+      ...(actor==='user' && this.cloudSlots && {cloudSlots:this.cloudSlots()}),
+      ...(actor==='user' && (directory || workspace?.directory) && {rootDirectory:directory || workspace.directory}),
       revision: row.revision,
       ...(row.archived_at && { archivedAt: row.archived_at }),
       updatedAt: latest && latest > row.updated_at ? latest : row.updated_at,
@@ -1036,38 +1213,59 @@ export class HubStore {
     const archivedFilter = actor === 'user' && archived ? 'archived_at IS NOT NULL' : 'archived_at IS NULL';
     const membership = actor === 'user' ? '' : 'AND project_id IN (SELECT project_id FROM project_members WHERE member_id = ?)';
     const statement = this.db.prepare(`SELECT * FROM projects WHERE ${archivedFilter} ${membership} ORDER BY updated_at DESC, project_id`);
-    return (actor === 'user' ? statement.all() : statement.all(actor)).map(row => this.projectSummary(row));
+    return (actor === 'user' ? statement.all() : statement.all(actor)).map(row => this.projectSummary(row,actor));
   }
 
   getProject(projectId, actor = 'user') {
-    return this.projectSummary(this.requireProject(projectId, actor));
+    return this.projectSummary(this.requireProject(projectId, actor),actor);
   }
 
-  dispatchIssue(task) {
-    const issue = this.db.prepare(`
+  // Only the first failed, uncounted peer turn is definitely before delivery.
+  // Once a previous turn crossed beforeSend, never infer safety from the last error.
+  unsentGeminiTurn(runId, handoffId) {
+    if (!runId || !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_web_tasks'").get()) return false;
+    const rows = this.db.prepare('SELECT handoff,peer,counted,state FROM gemini_web_tasks WHERE run=? LIMIT 2').all(runId);
+    return rows.length === 1 && rows[0].handoff === handoffId && rows[0].peer === 1 &&
+      rows[0].counted === 0 && rows[0].state === 'failed';
+  }
+
+  dispatchIssues(task) {
+    const overdueStart = "o.state='starting' AND o.updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 minutes')";
+    const issues = this.db.prepare(`
       SELECT h.handoff_id, h.recipient, h.status, CASE
         WHEN ${LEGACY_BUDGET_RETRY} THEN 'budget_paused'
+        WHEN ${overdueStart} THEN 'start_unconfirmed'
         WHEN o.state='starting' AND o.last_error='provider_session_busy' THEN 'waiting_session'
         ELSE o.state END AS state,
         o.last_error, o.run_id, o.updated_at, o.automatic
       FROM handoffs h JOIN outbox o USING (handoff_id)
       WHERE h.project_id = ? AND h.task_id = ? AND h.input_version = ? AND h.kind = 'assignment'
         AND (h.status = 'queued' AND (o.state IN ('failed', 'waiting_approval', 'budget_paused', 'waiting_session')
-          OR (o.state='starting' AND o.last_error='provider_session_busy') OR ${LEGACY_BUDGET_RETRY})
+          OR (o.state='starting' AND o.last_error='provider_session_busy') OR (${overdueStart}) OR ${LEGACY_BUDGET_RETRY})
           OR h.status = 'reconciling' AND o.state = 'reconciling')
-      ORDER BY o.updated_at DESC, h.rowid DESC LIMIT 1
-    `).get(task.project_id, task.task_id, task.input_version);
-    if (!issue) return undefined;
+      ORDER BY CASE WHEN h.status='reconciling' THEN 0 ELSE 1 END, o.updated_at DESC, h.rowid DESC
+    `).all(task.project_id, task.task_id, task.input_version);
+    return issues.map(issue => this.describeDispatchIssue(task, issue));
+  }
 
+  describeDispatchIssue(task, issue) {
     // HubStore also supports direct use without the execution schema or an attached runner.
     const hasRuns = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'execution_runs'").get();
     const latestRun = hasRuns && this.db.prepare(`
-      SELECT run_id, created_at FROM execution_runs
+      SELECT run_id, created_at, started_at, json_extract(metadata,'$.sessionBusyCount') AS busy_count,
+        json_extract(metadata,'$.sessionBusySince') AS busy_since FROM execution_runs
       WHERE handoff_id = ? AND source = 'automatic' ORDER BY created_at DESC, rowid DESC LIMIT 1
     `).get(issue.handoff_id);
     const runId = latestRun?.run_id ?? issue.run_id;
+    const cloud=issue.recipient==='gemini' && this.cloudProgress?.(task.project_id,task.task_id,issue.handoff_id,runId);
+    const hasSavedReply = issue.recipient === 'gemini' && issue.status==='reconciling' &&
+      this.hasGeminiReceipt?.(task.project_id,task.task_id,issue.handoff_id);
+    const hasReads = !hasSavedReply && issue.recipient==='gemini' &&
+      (issue.status==='reconciling' && issue.last_error==='gemini_tasks_send_timeout' ||
+       issue.status==='queued' && issue.state==='failed') && this.hasGeminiReadPrefix?.(issue.handoff_id,runId);
+    const unsent = !hasSavedReply && !hasReads && issue.recipient === 'gemini' && this.unsentGeminiTurn(runId, issue.handoff_id);
     const requiresLogin = issue.state === 'failed' && issue.last_error === 'provider_authentication_required';
-    const needsCheck = ['budget_paused', 'reconciling', 'waiting_session'].includes(issue.state);
+    const needsCheck = ['budget_paused', 'reconciling', 'waiting_session', 'start_unconfirmed'].includes(issue.state);
     const canStartOnce = issue.state === 'budget_paused' && this.budgetStartCandidate(task, issue.handoff_id);
     const modelBlocked = issue.state === 'failed' && typeof issue.last_error === 'string' && issue.last_error.startsWith('model_');
     const state = requiresLogin ? 'authentication_required' : needsCheck ? 'needs_check' : modelBlocked ? 'model_blocked' : issue.state;
@@ -1083,9 +1281,19 @@ export class HubStore {
       handoffId: issue.handoff_id,
       recipient: issue.recipient,
       ...(runId && { runId }),
-      detail: DISPATCH_FAILURE_CODES.has(issue.last_error) ? issue.last_error : fallbackDetail[issue.state],
+      ...(cloud && {cloud}),
+      detail: hasSavedReply ? 'gemini_saved_reply' : hasReads ? 'gemini_resume_reads' : issue.state === 'start_unconfirmed' ? 'dispatch_start_unconfirmed'
+        : cloud?.counted && cloudTimedOut(issue.last_error) ? 'gemini_reply_timeout'
+        : DISPATCH_FAILURE_CODES.has(issue.last_error) ? issue.last_error
+        : unsent ? 'gemini_not_sent'
+        : issue.last_error === 'Runtime ended before confirming a receipt.' ? 'dispatch_not_claimed' : fallbackDetail[issue.state],
+      ...(unsent && { notSent: true }),
       attemptedAt: latestRun?.created_at ?? issue.updated_at,
-      canRetry: issue.status === 'queued' && issue.state !== 'waiting_session' &&
+      ...(['budget_paused', 'reconciling', 'waiting_session', 'start_unconfirmed'].includes(issue.state) && { waitingSince: issue.updated_at }),
+      ...(issue.last_error === 'provider_session_busy' && latestRun?.busy_since && { waitingSince: latestRun.busy_since }),
+      ...(issue.state === 'reconciling' && latestRun && { startConfirmed: Boolean(latestRun.started_at) }),
+      ...(issue.last_error === 'provider_session_busy' && latestRun?.busy_count > 0 && { busyAttempts: latestRun.busy_count }),
+      canRetry: issue.status === 'queued' && !['waiting_session','start_unconfirmed'].includes(issue.state) &&
         issue.last_error !== 'provider_task_permissions_unsupported' &&
         (issue.state !== 'budget_paused' || Boolean(issue.automatic)),
       ...(canStartOnce && { canStartOnce: true }),
@@ -1335,15 +1543,48 @@ export class HubStore {
       SELECT h.recipient FROM handoffs h JOIN handoff_receipts r USING(handoff_id)
       WHERE h.project_id=? AND h.task_id=? AND h.input_version=?
         AND h.kind='assignment' AND h.status='completed' AND r.input_version=h.input_version
+        AND (?<>'workflow' OR h.purpose='workflow')
         AND (h.visible=1 OR ?='user' OR h.sender=? OR h.recipient=?)
       ORDER BY r.submitted_at DESC,r.rowid DESC LIMIT 1
-    `).get(task.project_id, task.task_id, task.input_version, actor, actor, actor);
+    `).get(task.project_id, task.task_id, task.input_version, task.mode, actor, actor, actor);
     return receipt?.recipient;
+  }
+
+  awaitingTeamReply(row) {
+    return this.teamActivity(row, true, true).awaitingTeamReply === true;
+  }
+
+  teamActivity(row, waiting, discussionOnly = false) {
+    // Activity follows the last actual assignment, never an unrelated historical batch.
+    if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='team_discussions'").get()) return {};
+    const last = this.db.prepare(`SELECT a.batch_id, d.batch_id AS discussion, d.launched_batch_id, h.status
+      FROM team_assignments a JOIN handoffs h USING(handoff_id)
+      LEFT JOIN team_discussions d USING(batch_id)
+      WHERE a.current=1 AND h.handoff_id=(SELECT handoff_id FROM handoffs
+        WHERE project_id=? AND task_id=? AND input_version=? AND kind='assignment' ORDER BY rowid DESC LIMIT 1)`)
+      .get(row.project_id, row.task_id, row.input_version);
+    if (!last) return !discussionOnly && this.delegation ? deliveryBadge(this.db,row) : {};
+    if (discussionOnly && !last.discussion) return {};
+    if (last.discussion) {
+      if (last.launched_batch_id) return {};
+      if (last.status === 'completed') return waiting ? { awaitingTeamReply:true } : {};
+      if (['queued','claimed'].includes(last.status)) return { teamActivity:'讨论中' };
+      return {};
+    }
+    const items = this.db.prepare(`SELECT a.coordinator,h.status,o.state AS dispatch FROM team_assignments a
+      JOIN handoffs h USING(handoff_id) LEFT JOIN outbox o USING(handoff_id) WHERE a.current=1 AND batch_id=?`).all(last.batch_id);
+    const roles = items.filter(item => !item.coordinator);
+    const done = roles.filter(item => item.status === 'completed').length;
+    if (!roles.length || items.every(item => ['cancelled','superseded'].includes(item.status))) return {};
+    if (items.every(item => item.status === 'completed')) return { teamActivity:items.some(item => item.coordinator) ? '已汇总' : '已交齐' };
+    if (items.some(item => !['queued','claimed','completed'].includes(item.status) ||
+        ['failed','reconciling','budget_paused','waiting_approval'].includes(item.dispatch))) return { teamActivity:'待处理' };
+    return { teamActivity:done === roles.length ? '汇总中' : `已交付 ${done}/${roles.length}` };
   }
 
   taskSummary(row, actor) {
     const relevant = this.db.prepare(`
-      SELECT sender, recipient, status, visible FROM handoffs
+      SELECT sender, recipient, status, visible, handoff_id, request_id FROM handoffs
       WHERE project_id = ? AND task_id = ? AND input_version = ? AND kind = 'assignment'
     `).all(row.project_id, row.task_id, row.input_version);
     const participating = new Set([row.initiator, row.current_owner]);
@@ -1361,7 +1602,20 @@ export class HubStore {
     };
     const status = projectedStatuses[row.status] ?? row.status;
     const archived = row.archived_at || this.requireProject(row.project_id).archived_at;
-    const dispatch = actor === 'user' && !archived ? this.dispatchIssue(row) : undefined;
+    const dispatchIssues = actor === 'user' && !archived ? this.dispatchIssues(row) : [];
+    // Only group the old, explicit "start on create" checks, never unrelated turns
+    // or evidence from another version of the task.
+    if (dispatchIssues.length && !row.goal && row.mode === 'daily') {
+      const prefix = `task-launch-${hash(row.task_id)}-`;
+      const initial = relevant.filter(h => h.sender === 'user' && h.request_id === prefix + h.recipient &&
+        !['cancelled','superseded'].includes(h.status));
+      for (const issue of dispatchIssues) {
+        if (initial.length > 1 && initial.some(h => h.handoff_id === issue.handoffId)) {
+          issue.readiness = {received:initial.filter(h => h.status === 'completed').length, total:initial.length};
+        }
+      }
+    }
+    const [dispatch] = dispatchIssues;
     const allowedActions = archived ? ['refresh', 'open_inbox'] : ['refresh', 'open_inbox', 'send_message', 'send_handoff'];
     let workflowDecisionQueuedHandoffs;
     let pendingHandoffDecisions;
@@ -1397,23 +1651,27 @@ export class HubStore {
       }
       if (row.status === 'active') allowedActions.push('pause', 'expedite');
       allowedActions.push('replace_version', 'reassign');
-      if (dispatch?.canRetry) allowedActions.push('retry_dispatch');
-      if (dispatch?.canRecover) allowedActions.push('recover');
-      if (dispatch?.canStartOnce) allowedActions.push('start_once');
+      if (dispatchIssues.some(issue => issue.canRetry)) allowedActions.push('retry_dispatch');
+      if (dispatchIssues.some(issue => issue.canRecover)) allowedActions.push('recover');
+      if (dispatchIssues.some(issue => issue.canStartOnce)) allowedActions.push('start_once');
       if (row.status !== 'completed') allowedActions.push('reset_automatic_budget');
     }
     const latest = this.db.prepare(`
       SELECT e.summary FROM timeline_events e LEFT JOIN handoffs h ON h.handoff_id = e.handoff_id
       WHERE e.project_id = ? AND e.task_id = ? AND e.kind = 'receipt'
+        AND (?<>'workflow' OR h.purpose='workflow')
         AND (COALESCE(e.input_version, h.input_version) IS NULL OR COALESCE(e.input_version, h.input_version) = ?)
       ORDER BY e.event_id DESC LIMIT 1
-    `).get(row.project_id, row.task_id, row.input_version);
+    `).get(row.project_id, row.task_id, row.mode, row.input_version);
     return {
       projectId: row.project_id,
       taskId: row.task_id,
       title: row.title,
       goal: row.goal,
       memberModels: JSON.parse(row.member_models),
+      ...(row.member_efforts && row.member_efforts !== '{}' && { memberEfforts: JSON.parse(row.member_efforts) }),
+      geminiSlot: row.gemini_slot,
+      ...(actor==='user' && this.cloudRoute && {cloudRoute:this.cloudRoute(row)}),
       capturedGoals: [],
       supportsGoalCapture: false,
       mode: row.mode,
@@ -1422,8 +1680,9 @@ export class HubStore {
       currentOwner: row.status === 'completed' && row.current_owner === 'user'
         ? this.lastCompletedAssistant(row, actor) ?? row.current_owner : row.current_owner,
       resultRecipient: row.initiator,
-      participants: ASSISTANTS.filter(member => participating.has(member)),
+      participants: [...ASSISTANTS, ...DESKTOP_MEMBERS].filter(member => participating.has(member)),
       currentVersion: row.input_version,
+      ...(actor === 'user' && relevant.length && this.teamActivity(row, status === 'queued' && !relevant.some(h => h.status === 'queued'))),
       revision: row.revision,
       ...(row.archived_at && { archivedAt: row.archived_at }),
       allowedActions,
@@ -1432,6 +1691,8 @@ export class HubStore {
       updatedAt: row.updated_at,
       ...(latest && { latestOutcome: latest.summary }),
       ...(dispatch && { dispatch }),
+      ...(actor==='user' && row.mode==='daily' && {soloScope:this.soloScope(row.project_id,row.task_id)}),
+      ...(dispatchIssues.length > 1 && { dispatchIssues }),
     };
   }
 
@@ -1490,7 +1751,7 @@ export class HubStore {
 
   evidenceRef(projectId, id) {
     const row = this.db.prepare(`
-      SELECT project_id, evidence_id, name, media_type, input_version, sha256
+      SELECT project_id, task_id, evidence_id, name, media_type, input_version, sha256
       FROM evidence WHERE project_id = ? AND evidence_id = ?
     `).get(projectId, id);
     return row ? evidenceRef(row) : { id, name: id, mimeType: 'application/octet-stream', accessStatus: 'unavailable' };
@@ -1513,8 +1774,10 @@ export class HubStore {
         WHERE d.next_handoff_id=? AND e.value=?`).get(handoffId,evidenceId);
       const sameVersion = sameScope(handoff, projectId, row.task_id) && handoff.input_version === row.input_version;
       const ownCapture = sameVersion && this.db.prepare(`SELECT 1 FROM operations WHERE project_id=? AND actor=?
-        AND kind='local:browser_page' AND json_extract(response,'$.handoffId')=? AND json_extract(response,'$.evidenceId')=? LIMIT 1`)
-        .get(projectId, actor, handoffId, evidenceId);
+        AND json_extract(response,'$.handoffId')=? AND (
+          (kind='local:browser_page' AND json_extract(response,'$.evidenceId')=?) OR
+          (kind='submit_evidence' AND json_extract(response,'$.id')=?)) LIMIT 1`)
+        .get(projectId, actor, handoffId, evidenceId, evidenceId);
       const fromHandoff = sameVersion && (JSON.parse(handoff.evidence_ids).includes(evidenceId) || fromDecision);
       const fromWorkflowReport = sameVersion && !fromHandoff && handoff.purpose === 'workflow'
         && this.workflowRequirementReports(handoff).values().some(report => report.evidenceIds.includes(evidenceId));
@@ -1569,7 +1832,12 @@ export class HubStore {
         CASE WHEN e.kind='handoff' AND h.purpose='workflow' THEN h.step END AS workflow_stage,
         CASE WHEN e.kind = 'handoff' OR q.request_id IS NOT NULL THEN COALESCE(h.status, e.status) ELSE e.status END AS status,
         COALESCE(e.input_version, h.input_version) AS input_version, e.created_at, a.phase, a.detail,
-        r.preview AS receipt_preview, w.requirement_id, d.handoff_id AS requirement_handoff_id,
+        r.preview AS receipt_preview,
+        CASE WHEN ?='user' AND r.deliver_to='user' AND h.purpose='daily' AND json_valid(r.body)
+          AND json_type(r.body,'$.result.body')='text' THEN length(json_extract(r.body,'$.result.body')) END AS receipt_length,
+        CASE WHEN ?='user' AND h.purpose='daily' AND h.recipient IN ('workbuddy','workbuddy-intl') AND json_valid(r.body)
+          THEN json_extract(r.body,'$.result.body') END AS desktop_reply,
+        w.requirement_id, d.handoff_id AS requirement_handoff_id,
         d.delivered_at, d.included_receipt_id, stash.deferred_message_id
       FROM timeline_events e LEFT JOIN operations q ON e.kind='message' AND e.sender='user'
         AND q.actor='user' AND q.kind='quick_dispatch' AND q.project_id=e.project_id
@@ -1595,7 +1863,7 @@ export class HubStore {
       )
       WHERE e.project_id = ? AND e.task_id = ? AND e.event_id > ?
         AND (? = 'user' OR h.visible IS NOT 0 OR e.status <> 'tool_blocked') ORDER BY e.event_id LIMIT ?
-    `).all(actor, actor, projectId, taskId, after, actor, limit);
+    `).all(actor, actor, actor, actor, projectId, taskId, after, actor, limit);
     return rows.map(row => ({
       eventId: String(row.event_id),
       projectId,
@@ -1616,8 +1884,9 @@ export class HubStore {
       ...(row.workflow_stage && { workflowStage: row.workflow_stage }),
       sender: row.sender,
       ...(row.recipient && (row.kind === 'receipt' ? { deliverTo: row.recipient } : { recipient: row.recipient })),
-      summary: row.summary,
-      ...(row.receipt_preview && { receiptPreview: JSON.parse(row.receipt_preview) }),
+      summary: typeof row.desktop_reply === 'string' ? row.desktop_reply : row.summary,
+      ...(row.receipt_preview && { receiptPreview: { ...JSON.parse(row.receipt_preview),
+        ...(row.receipt_length>0 && {bodyLength:row.receipt_length}) } }),
       status: row.status,
       ...(row.phase && { activityPhase: row.phase }),
       ...(row.detail && { activityDetail: row.detail }),
@@ -1634,15 +1903,20 @@ export class HubStore {
       if (actor !== 'user') throw new HubError(403, 'FORBIDDEN', 'Only the operator can open the operator inbox');
       return this.operatorInbox(projectId, { taskId, includeArchived: Boolean(project.archived_at) });
     }
-    if (!ASSISTANTS.includes(recipient)) throw new HubError(404, 'INBOX_NOT_FOUND', 'Member inbox not found');
-    if (!this.projectMembers(projectId).includes(recipient)) {
+    const bridgeHistory = isDesktopMember(recipient) && actor === 'user' && taskId &&
+      (this.workBuddyPaired?.(projectId, recipient) === true ||
+        this.db.prepare('SELECT 1 FROM handoffs WHERE project_id=? AND task_id=? AND recipient=? LIMIT 1').get(projectId, taskId, recipient));
+    if (!bridgeHistory && !ASSISTANTS.includes(recipient)) throw new HubError(404, 'INBOX_NOT_FOUND', 'Member inbox not found');
+    if (!bridgeHistory && !this.projectMembers(projectId).includes(recipient)) {
       throw new HubError(403, 'FORBIDDEN', 'This member cannot access this project');
     }
     if (actor !== 'user' && actor !== recipient) {
       throw new HubError(403, 'FORBIDDEN', 'This member cannot open another member’s inbox');
     }
-    const clauses = ['h.project_id = ?', 'h.recipient = ?', '(t.archived_at IS NULL OR ?)'];
-    const params = [projectId, recipient, Number(actor === 'user' && Boolean(project.archived_at))];
+    // The operator can inspect incoming returns alongside the member's assignments.
+    // Native assistant queues retain their original assignment-only contract.
+    const clauses = ['h.project_id = ?', '(h.recipient = ? OR (? AND r.deliver_to = ?))', '(t.archived_at IS NULL OR ?)'];
+    const params = [projectId, recipient, Number(actor === 'user'), recipient, Number(actor === 'user' && Boolean(project.archived_at))];
     if (taskId) {
       clauses.push('h.task_id = ?');
       params.push(taskId);
@@ -1650,10 +1924,13 @@ export class HubStore {
     return this.db.prepare(`
       SELECT h.*, t.title AS task_title, ${receiptColumns} FROM handoffs h JOIN tasks t USING (project_id, task_id)
       LEFT JOIN handoff_receipts r USING (handoff_id)
-      WHERE ${clauses.join(' AND ')} ORDER BY h.seq
+      WHERE ${clauses.join(' AND ')}
+      ORDER BY ${actor === 'user' ? 'julianday(COALESCE(r.submitted_at, h.created_at)) DESC, h.handoff_id' : 'h.seq'}
     `).all(...params).map(row => ({
       ...this.handoffSummary(row),
-      ...(row.receipt_at && { receiptPreview: inboxReceiptPreview(row) }),
+      assignedTo: row.recipient, recipient,
+      ...(row.receipt_at && { submittedAt: row.receipt_at, deliverTo: row.receipt_recipient, receiptPreview: inboxReceiptPreview(row) }),
+      ...(row.recipient !== recipient && { kind: 'notice' }),
       taskTitle: row.task_title,
       evidenceCount: JSON.parse(row.evidence_ids).length,
       hasAccess: true,
@@ -1677,9 +1954,10 @@ export class HubStore {
       JOIN tasks t USING (project_id, task_id)
       JOIN handoff_receipts r USING (handoff_id)
       WHERE ${clauses.join(' AND ')}
-      ORDER BY r.submitted_at, h.seq
+      ORDER BY julianday(r.submitted_at) DESC, h.handoff_id
     `).all(...params).map(row => ({
       ...this.handoffSummary(row),
+      assignedTo: row.recipient, submittedAt: row.receipt_at, deliverTo: row.receipt_recipient,
       receiptPreview: inboxReceiptPreview(row),
       recipient: 'user',
       kind: 'notice',
@@ -1717,8 +1995,9 @@ export class HubStore {
       row = this.db.prepare(`SELECT h.* FROM handoffs h JOIN handoff_receipts r USING (handoff_id)
         WHERE h.project_id = ? AND h.handoff_id = ?`).get(projectId, handoffId);
     } else {
-      row = this.db.prepare('SELECT * FROM handoffs WHERE project_id = ? AND recipient = ? AND handoff_id = ?')
-        .get(projectId, recipient, handoffId);
+      row = this.db.prepare(`SELECT h.* FROM handoffs h LEFT JOIN handoff_receipts r USING(handoff_id)
+        WHERE h.project_id=? AND h.handoff_id=? AND (h.recipient=? OR (? AND r.deliver_to=?))`)
+        .get(projectId, handoffId, recipient, Number(actor === 'user'), recipient);
     }
     if (!row) throw new HubError(404, 'HANDOFF_NOT_FOUND', 'Handoff not found');
     if (actor !== 'user') this.requireTask(projectId, row.task_id, actor);
@@ -1752,7 +2031,8 @@ export class HubStore {
     const requirements = row.purpose === 'workflow' ? this.handoffRequirements(row) : [];
     return {
       ...base,
-      ...(recipient === 'user' && { recipient: 'user', kind: 'notice' }),
+      assignedTo: row.recipient,
+      ...(recipient !== row.recipient && { recipient, kind: 'notice' }),
       body: row.body,
       ...(requirements.length && { requirements }),
       evidence: JSON.parse(row.evidence_ids).map(id => {
@@ -1797,6 +2077,7 @@ export class HubStore {
         if (!ASSISTANTS.includes(body.recipient)) {
           throw new HubError(400, 'INVALID_REQUEST', 'Quick dispatch requires a project assistant');
         }
+        if(body.recipient==='gemini') this.requireCloudAccount(task,body.expectedGeminiSlot);
         const text = requireText(body.text, 'quick dispatch text');
         const eventId = this.addTimeline({
           projectId, taskId, sender: actor, summary: text, kind: 'message', inputVersion: task.input_version,
@@ -1807,6 +2088,12 @@ export class HubStore {
           expectedVersion: body.expectedVersion, expectedRevision: body.expectedRevision,
           ...(body.requestedModel !== undefined ? { requestedModel: validateModelId(body.requestedModel) } : {}),
         });
+        if (body.requestedEffort !== undefined) {
+          normalizeMemberEfforts({ [body.recipient]: body.requestedEffort });
+          this.db.prepare('UPDATE handoffs SET effort_override=? WHERE handoff_id=?')
+            .run(body.requestedEffort ?? 'default', receipt.handoffId);
+        }
+        this.delegation?.registerTask(task, this.db.prepare('SELECT * FROM handoffs WHERE handoff_id=?').get(receipt.handoffId), body);
         return { ...receipt, eventId };
       });
     }
@@ -1814,11 +2101,16 @@ export class HubStore {
       if (body.purpose !== undefined || body.step !== undefined || body.automatic !== undefined) {
         throw new HubError(400, 'INVALID_REQUEST', 'Internal dispatch fields are not accepted');
       }
-      return this.sendInTransaction(projectId, taskId, actor, body);
+      const receipt = this.sendInTransaction(projectId, taskId, actor, body);
+      if (actor === 'user' && body.kind === 'assignment') {
+        this.delegation?.registerTask(this.requireTask(projectId,taskId,actor),
+          this.db.prepare('SELECT * FROM handoffs WHERE handoff_id=?').get(receipt.handoffId), body);
+      }
+      return receipt;
     });
   }
 
-  sendInTransaction(projectId, taskId, actor, body, { synthesizedWorkflowEvidence = false } = {}) {
+  sendInTransaction(projectId, taskId, actor, body, { synthesizedWorkflowEvidence = false, desktopDelivery = false, sessionScope = 'shared' } = {}) {
     const task = this.requireTask(projectId, taskId, actor, { active: true });
     const { requestId, kind, recipient, summary = null, purpose = 'daily', step = null } = body;
     requireId(requestId, 'requestId');
@@ -1842,8 +2134,22 @@ export class HubStore {
       this.bumpTask(projectId, taskId);
       return { requestId, eventId, status: 'info', created: true };
     }
-    if (!['notice', 'assignment'].includes(kind) || !ASSISTANTS.includes(recipient)) {
+    if(kind==='assignment') this.requireDispatchAllowed(projectId,recipient);
+    if(kind==='assignment' && recipient==='gemini' && actor==='user' && purpose==='daily')
+      this.requireCloudAccount(task,body.expectedGeminiSlot);
+    const workflowDesktop = desktopDelivery && synthesizedWorkflowEvidence && isDesktopMember(recipient) && purpose === 'workflow' && STAGES.includes(step);
+    if (workflowDesktop && (this.canAssignWorkBuddyWorkflow?.(projectId, taskId, recipient) !== true || typeof this.registerWorkBuddyWorkflowHandoff !== 'function')) {
+      throw new HubError(409, 'WORKBUDDY_WORKFLOW_UNAVAILABLE', ASSISTANT_NAMES[recipient] + ' 桌面岗位尚未就绪，请核对项目配对和事项执行权限。');
+    }
+    const dailyDesktop = actor === 'user' && isDesktopMember(recipient) && purpose === 'daily';
+    if (!['notice', 'assignment'].includes(kind) || (!ASSISTANTS.includes(recipient) && !dailyDesktop && !workflowDesktop)) {
       throw new HubError(400, 'INVALID_REQUEST', 'Expected an assignment or notice to a project member');
+    }
+    if (dailyDesktop) {
+      this.requireDesktopPairing(projectId, recipient);
+      if (body.evidenceIds?.length) {
+        throw new HubError(400, 'WORKBUDDY_INVALID_DISPATCH', 'WorkBuddy 日常派办仅接收事项文本。');
+      }
     }
     this.requireProject(projectId, recipient);
     requireText(body.body, 'directed body');
@@ -1885,7 +2191,7 @@ export class HubStore {
     const handoffId = randomUUID();
     const requestedModel = kind === 'assignment' && body.requestedModel === undefined
       ? JSON.parse(task.member_models)[recipient] ?? null
-      : validateModelId(body.requestedModel);
+      : validateMemberModel(recipient, body.requestedModel);
     const { seq } = this.db.prepare(`
       SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM handoffs WHERE project_id = ? AND recipient = ?
     `).get(projectId, recipient);
@@ -1895,12 +2201,12 @@ export class HubStore {
     this.db.prepare(`
       INSERT INTO handoffs (
         handoff_id, project_id, task_id, request_id, sender, recipient, kind, purpose, step, input_version,
-        status, dependencies, visible, seq, body, summary, evidence_ids, requested_model, model_override, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        status, dependencies, visible, seq, body, summary, evidence_ids, requested_model, model_override, created_at, updated_at, session_scope
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       handoffId, projectId, taskId, requestId, sender, recipient, kind, purpose, step, task.input_version,
       status, JSON.stringify(dependencies), Number(visible), seq, body.body, visible ? summary : null,
-      JSON.stringify(evidenceIds), requestedModel, Number(body.requestedModel !== undefined), now, now,
+      JSON.stringify(evidenceIds), requestedModel, Number(body.requestedModel !== undefined), now, now, sessionScope,
     );
     if (kind === 'assignment') {
       this.db.prepare(`
@@ -1921,6 +2227,8 @@ export class HubStore {
       projectId, taskId, sender, recipient, handoffId, summary,
       kind: 'handoff', status, inputVersion: task.input_version,
     });
+    if (workflowDesktop) this.registerWorkBuddyWorkflowHandoff(projectId, taskId, handoffId, recipient);
+    if (dailyDesktop && kind === 'assignment') this.registerWorkBuddyDailyHandoff(projectId, taskId, handoffId, recipient);
     this.bumpTask(projectId, taskId);
     return { requestId, handoffId, sequence: seq, status, inputVersion: task.input_version, created: true };
   }

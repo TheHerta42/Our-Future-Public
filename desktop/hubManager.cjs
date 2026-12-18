@@ -1,19 +1,79 @@
 'use strict';
 
 const { EventEmitter } = require('node:events');
-const { spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { promisify } = require('node:util');
 
 const MAX_RECENT_LOGS = 250;
 const GRACEFUL_STOP_MS = 5000;
 const FORCED_STOP_MS = 2500;
+const executeFile = promisify(execFile);
+
+async function configureLocalWorkBuddy(env, repoRoot, enabled, signal, execute = executeFile, upgradeRoot) {
+  delete env.OUR_FUTURE_WORKBUDDY_LOCAL_EXE;
+  if (!enabled || env.OUR_FUTURE_WORKBUDDY_ENABLED === '0') return;
+  // Explicit TLS configuration still serves paired devices through the ordinary Hub.
+  if (env.OUR_FUTURE_WORKBUDDY_ENABLED === '1' && (env.OUR_FUTURE_WORKBUDDY_CERT || env.OUR_FUTURE_WORKBUDDY_KEY)) return;
+
+  const workspace = await fs.promises.realpath(repoRoot);
+  let expected = path.join(workspace, 'workbuddy-bridge', 'bin', 'Release', 'net8.0-windows', 'workbuddy-bridge.exe');
+  if (upgradeRoot) {
+    // The desktop edition only starts a bridge explicitly built and pinned locally.
+    // A missing optional build leaves both desktop integrations unconfigured.
+    try { expected = await require('./bridgeRuntime.cjs').packagedBridge(upgradeRoot); }
+    catch (error) {
+      if(error.code==='ENOENT') return;
+      throw error;
+    }
+  }
+  const executable = await fs.promises.realpath(expected);
+  if (path.relative(expected, executable) !== '' || !(await fs.promises.stat(executable)).isFile()) {
+    throw new Error('本机 WorkBuddy 桥程序路径不符合预期。');
+  }
+  const { stdout } = await execute(executable, ['init-hub'], {
+    cwd: workspace, env, signal, timeout: 5000, maxBuffer: 4096, windowsHide: true,
+  });
+  const { certPath, keyPath } = JSON.parse(stdout);
+  const base = env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Our Future', 'WorkBuddy', 'hub');
+  if (!base || !path.isAbsolute(base) || typeof certPath !== 'string' || typeof keyPath !== 'string' ||
+      !path.isAbsolute(certPath) || !path.isAbsolute(keyPath) ||
+      path.relative(path.join(base, 'hub-cert.pem'), certPath) !== '' || path.relative(path.join(base, 'hub-key.pem'), keyPath) !== '') {
+    throw new Error('本机 WorkBuddy Hub 身份路径不符合预期。');
+  }
+  env.OUR_FUTURE_WORKBUDDY_ENABLED = '1';
+  env.OUR_FUTURE_WORKBUDDY_CERT = certPath;
+  env.OUR_FUTURE_WORKBUDDY_KEY = keyPath;
+  env.OUR_FUTURE_WORKBUDDY_LOCAL_EXE = executable;
+}
+
+function describeWorkBuddyStartupError(error) {
+  const report = `${error?.message ?? ''}\n${error?.stderr ?? ''}`;
+  const known = [
+    '内置 WorkBuddy 桌面桥文件不完整或校验失败。',
+    '本机 WorkBuddy 桥程序路径不符合预期。',
+    '本机 WorkBuddy Hub 身份路径不符合预期。',
+    '身份目录或文件的所有者不是当前用户。',
+    '身份目录或文件的权限超出了当前 Windows 用户。',
+    '身份目录或文件缺少用户专属 ACL。',
+    '身份目录和文件不能使用重解析点。',
+  ].find(message => report.includes(message));
+  if (known) return known;
+  if (error?.code === 'ENOENT') return '缺少 WorkBuddy 桌面桥或 .NET 运行环境，请检查安装目录后重启。';
+  if (error?.killed) return 'WorkBuddy 初始化超时。';
+  if (error instanceof SyntaxError) return 'WorkBuddy 返回了无法识别的初始化结果。';
+  const code = error?.code;
+  return (typeof code === 'number' || (typeof code === 'string' && /^[A-Z0-9_]+$/.test(code)))
+    ? `WorkBuddy 初始化错误 ${code}。`
+    : 'WorkBuddy 初始化中断。';
+}
 
 function parseHubOutputLine(text) {
   const trimmed = text.trim();
   if (!trimmed) return null;
 
-  // Support structured startup events as well as the plain text format below.
+  // 1. 前向兼容Codex未来可能输出的结构化 JSON 就绪行
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
       const parsed = JSON.parse(trimmed);
@@ -88,23 +148,26 @@ function waitForClose(closed, timeoutMs) {
  * - 自动读取动态空闲端口与操作者启动链接
  * - 退出时尝试优雅关闭并兜底回收进程，防止残留锁死 hub_lease
  */
-function resolveHubPort({ requestedPort, environmentPort, live, dev, smokeTest, dbPath } = {}) {
+function resolveHubPort({ requestedPort, environmentPort, demo, live, dev, smokeTest, dbPath } = {}) {
   if (requestedPort !== undefined) return requestedPort;
   if (environmentPort) return environmentPort;
   // The native DeepSeek dispatch bridge accepts the formal Hub's fixed loopback origin.
-  return live || dev || smokeTest || dbPath ? '0' : '4318';
+  return demo || live || dev || smokeTest || dbPath ? '0' : '4318';
 }
 
 class HubManager extends EventEmitter {
   constructor(options = {}) {
     super();
     this.repoRoot = path.resolve(options.repoRoot || path.join(__dirname, '..'));
+    this.profile = options.roleEdition === true ? require('./publicData.cjs').paths(this.repoRoot) : null;
     this.serverPath = path.join(this.repoRoot, 'backend', 'server.mjs');
     this.nodeExecutable =
       options.nodeExecutable || process.env.OUR_FUTURE_NODE || 'node';
+    this.demo = Boolean(options.demo);
     this.live = Boolean(options.live);
     this.port = options.port !== undefined ? String(options.port) : '0';
     this.dbPath = options.dbPath ? path.resolve(options.dbPath) : undefined;
+    this.localWorkBuddy = process.platform === 'win32' && options.localWorkBuddy === true && !this.demo && !this.live && !this.dbPath;
     this.logDir = path.resolve(
       options.logDir || path.join(this.repoRoot, 'desktop', 'logs'),
     );
@@ -130,14 +193,16 @@ class HubManager extends EventEmitter {
       origin: this.origin,
       operatorUrl: this.operatorUrl,
       hubVersion: this.hubVersion,
+      demo: this.demo,
       live: this.live,
       dbPath:
         this.dbPath ||
+        this.profile?.target ||
         path.join(
           this.repoRoot,
           'backend',
           'data',
-          'hub.sqlite',
+          this.demo ? 'demo.sqlite' : 'hub.sqlite',
         ),
       logDir: this.logDir,
       logFile: this.logFile,
@@ -199,6 +264,7 @@ class HubManager extends EventEmitter {
     this.setStatus('starting', null);
 
     const args = [this.serverPath];
+    if (this.demo) args.push('--demo');
     if (this.live) args.push('--live');
 
     const env = {
@@ -207,6 +273,28 @@ class HubManager extends EventEmitter {
     };
     if (this.dbPath) {
       env.OUR_FUTURE_DB = this.dbPath;
+    } else if (this.profile) {
+      env.OUR_FUTURE_DESKTOP_STATION = '1';
+      env.OUR_FUTURE_DB = this.profile.target;
+    }
+
+    if (this.localWorkBuddy) {
+      delete env.OUR_FUTURE_WORKBUDDY_INIT_FAILURE;
+      const startup = new AbortController();
+      this.cancelStart = () => startup.abort();
+      try {
+        await configureLocalWorkBuddy(env, this.repoRoot, true, startup.signal, executeFile,
+          this.profile ? this.repoRoot : undefined);
+      } catch (error) {
+        env.OUR_FUTURE_WORKBUDDY_INIT_FAILURE = describeWorkBuddyStartupError(error);
+        if (!startup.signal.aborted) this.appendLog('desktop',
+          `WorkBuddy 本机桥接暂不可用，工作台继续启动。${describeWorkBuddyStartupError(error)}`);
+      } finally {
+        this.cancelStart = null;
+      }
+      if (startup.signal.aborted) throw new Error('本机 Hub 启动已取消。');
+    } else {
+      delete env.OUR_FUTURE_WORKBUDDY_LOCAL_EXE;
     }
 
     this.appendLog(
@@ -364,6 +452,7 @@ class HubManager extends EventEmitter {
     this.cancelStart?.();
     this.clearConnection();
     if (!child) {
+      await this.startPromise?.catch(() => {});
       this.setStatus('stopped', null);
       return;
     }
@@ -410,6 +499,7 @@ class HubManager extends EventEmitter {
 
 module.exports = {
   HubManager,
+  configureLocalWorkBuddy,
   parseHubOutputLine,
   redactOperatorUrl,
   resolveHubPort,

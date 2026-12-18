@@ -1,0 +1,68 @@
+.wf-session-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 5px 8px 8px;
+  border: 1px solid var(--line-soft);
+  font-size: 12px;
+}
+.wf-session-fields legend { padding-inline: 3px; font-weight: 650; }
+.wf-session-buttons {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+.wf-session-buttons button {
+  border: 0;
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  padding: 5px 2px;
+}
+.wf-session-buttons button + button { border-inline-start: 1px solid var(--line-soft); }
+.wf-session-buttons button:hover:not(:disabled) { background: var(--bg-hover); }
+.wf-session-buttons button[aria-pressed="true"],
+.wf-session-buttons button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--obsidian);
+  color: var(--obsidian-ink);
+  font-weight: 650;
+}
+.wf-session-buttons button:disabled { cursor: default; opacity: .78; }
+.wf-session-fields p { color: var(--ink-secondary); line-height: 1.5; margin: 6px 0 0; }
+.wf-session-member { border-top: 1px solid var(--line-soft); margin-top: 7px; padding-top: 6px; }
+.wf-session-groups { display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; }
+.wf-session-groups span { padding: 1px 5px; color: var(--codex-ink); background: var(--codex-bg); border-radius: var(--radius); }
+.wf-session-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.2rem), 1fr));
+  gap: 6px 12px;
+  margin-top: 6px;
+}
+.wf-session-choices label {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px;
+}
+.wf-session-choices select {
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg-surface);
+}
+.wf-launch .modal-header { flex-shrink: 0; }
+.wf-launch .modal-title-group { min-width: 0; overflow-wrap: anywhere; }
+.wf-launch .modal-header .icon-button { white-space: nowrap; }
+.wf-launch .modal-body { gap: 8px; padding: 10px 14px 0; }
+.wf-launch .modal-body > * { flex-shrink: 0; min-width: 0; }
+.wf-launch .workflow-role-row { padding-block: 5px; }
+.wf-launch .modal-footer-actions {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  background: var(--bg-surface);
+  padding: 9px 0;
+  flex-wrap: wrap;
+}
+.wf-launch .popover-hint { margin-block: 0; }

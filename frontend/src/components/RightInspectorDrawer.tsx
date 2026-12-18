@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useId, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { formatInboxTime } from '../lib/inboxTime';
 import { modelIdLabel } from '../lib/modelId';
 import {
   AlertCircle,
@@ -20,6 +21,9 @@ import {
 } from 'lucide-react';
 import {
   ALL_ASSISTANTS,
+  ASSISTANT_ROSTER,
+  WORKBUDDY_MEMBERS,
+  isWorkBuddyMember,
   INBOX_KIND_LABEL,
   getMemberProfile,
   getTaskModeLabel,
@@ -31,6 +35,7 @@ import {
 import type { RightDrawerTab } from '../hooks/useConsoleState';
 import type { RequirementState } from '../lib/optimizations';
 import type {
+  AssistantMemberId,
   EvidenceRef,
   ExecutionRun,
   InboxEntrySummary,
@@ -44,6 +49,7 @@ import type {
 } from '../types/hub';
 import { MemberBadge, MemberEmblem } from './MemberBadge';
 import { ReceiptCard, ReceiptOverview } from './ReceiptCard';
+import {CloudTrace,InboxPending} from './CloudTrace';
 import { receiptDecisionDisplay } from '../lib/workflowPresentation';
 import { TaskModelEditor, type LoadModelCapabilities, type SaveTaskModel } from './TaskModelFields';
 import { TaskPermissionEditor, type ExecutionPermissionsApi } from './TaskExecutionPermissions';
@@ -65,7 +71,15 @@ const SESSION_BUSY_LABELS: Record<SessionBusyOrigin, string> = {
 
 const RUN_STATE_LABELS: Record<string, string> = {
   pending: '待执行',
+  starting: '等待启动确认',
+  running: '执行中',
   in_progress: '执行中',
+  closing: '正在结束',
+  reconciling: '等待核对',
+  paused: '已暂停',
+  interrupted: '已中断',
+  cancelled: '已取消',
+  ended: '本次运行已结束',
   finished: '已完成',
   blocked: '受阻',
   failed: '失败',
@@ -107,6 +121,33 @@ function InspectorSection({
 
 const RUN_PAGE_SIZE = 5;
 
+function durationLabel(milliseconds: number) {
+  const seconds = Math.floor(milliseconds / 1000);
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`;
+  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`;
+}
+
+function RunDurations({ run }: { run: ExecutionRun }) {
+  if (!run.queuedAt) return null;
+  const queued = Date.parse(run.queuedAt);
+  const dispatched = Date.parse(run.createdAt);
+  const end = run.endedAt ? Date.parse(run.endedAt) : Date.now();
+  const unconfirmed = run.unconfirmedAt ? Date.parse(run.unconfirmedAt) : end;
+  const started = run.startedAt ? Date.parse(run.startedAt) : unconfirmed;
+  const budget = run.budgetPausedAt ? dispatched - Date.parse(run.budgetPausedAt) : 0;
+  const durations = [
+    { label: '排队及等待启动', ms: started - queued - budget },
+    { label: '预算暂停至派发', ms: budget },
+    { label: '确认运行', ms: unconfirmed - started },
+    { label: '等待核对', ms: end - unconfirmed },
+  ];
+  return <>{durations.filter(item => item.ms > 0).map(item => (
+    <div className="execution-run-row" key={item.label}><dt>{item.label}</dt><dd>{durationLabel(item.ms)}</dd></div>
+  ))}</>;
+}
+
 function RunHistory({ runs }: { runs: ExecutionRun[] }) {
   const [limit, setLimit] = useState(RUN_PAGE_SIZE);
   const visibleRuns = runs.slice(-limit).reverse();
@@ -117,6 +158,7 @@ function RunHistory({ runs }: { runs: ExecutionRun[] }) {
           const requested = modelIdLabel(run.requestedModel ?? '系统默认');
           const effective = modelIdLabel(run.effectiveModel ?? '未上报');
           const sessionBusyOrigin = run.metadata?.sessionBusyOrigin;
+          const usage = run.metadata?.contextAtDispatch;
           const mismatch =
             run.requestedModel !== null &&
             run.effectiveModel !== null &&
@@ -130,13 +172,14 @@ function RunHistory({ runs }: { runs: ExecutionRun[] }) {
               <div className="execution-run-head">
                 <MemberBadge memberId={run.recipient} size="sm" />
                 <span className={`status-pill run-state-${run.state}`}>
-                  {RUN_STATE_LABELS[run.state] ?? run.state}
+                  {run.errorCode === 'provider_session_busy' && !run.startedAt ? '会话忙，本次未启动' : RUN_STATE_LABELS[run.state] ?? run.state}
                 </span>
-                <time dateTime={run.createdAt} className="execution-run-time">
-                  {run.createdAt}
+                <time dateTime={run.createdAt} className="execution-run-time" title="北京时间">
+                  {formatInboxTime(run.createdAt)}
                 </time>
               </div>
               <dl className="execution-run-models">
+                <RunDurations run={run} />
                 <div className="execution-run-row">
                   <dt>请求模型</dt>
                   <dd data-testid={`run-requested-${run.runId}`}>{requested}</dd>
@@ -161,16 +204,25 @@ function RunHistory({ runs }: { runs: ExecutionRun[] }) {
                     {MODEL_SOURCE_LABELS[run.modelSource]}
                   </dd>
                 </div>
+                {run.cloud && <div className="execution-run-row cloud-details"><dt>网页与回执</dt><dd>
+                  <CloudTrace data={run.cloud} hold={run.unconfirmedAt}/>
+                </dd></div>}
                 {run.errorCode ? (
                   <div className="execution-run-row">
                     <dt>错误码</dt>
-                    <dd data-testid={`run-error-${run.runId}`}>{run.errorCode}</dd>
+                    <dd data-testid={`run-error-${run.runId}`}>{run.errorCode==='gemini_reply_timeout'?'等待云端回复超时':run.errorCode}</dd>
                   </div>
                 ) : null}
                 {sessionBusyOrigin && (
                   <div className="execution-run-row">
                     <dt>占用报告</dt>
                     <dd>{SESSION_BUSY_LABELS[sessionBusyOrigin]}</dd>
+                  </div>
+                )}
+                {usage && (
+                  <div className="execution-run-row">
+                    <dt>派单前上下文</dt>
+                    <dd>{(usage.pressureTokens / usage.contextWindow * 100).toFixed(1)}% · {usage.pressureTokens.toLocaleString()} / {usage.contextWindow.toLocaleString()} tokens（DSH 上次请求）</dd>
                   </div>
                 )}
               </dl>
@@ -227,6 +279,7 @@ interface RightInspectorDrawerProps {
   getProjectModelCapabilities?: LoadModelCapabilities;
   onUpdateTaskMemberModel?: SaveTaskModel;
   executionPermissionsApi?: ExecutionPermissionsApi;
+  textReassignmentMembers?: AssistantMemberId[];
   projectDirectory?: string | null;
   executionPermissionsRefreshKey?: string;
   onControlTask?: (request: TaskControlRequest) => Promise<void>;
@@ -234,10 +287,11 @@ interface RightInspectorDrawerProps {
   tasks?: TaskSummary[];
   onSelectTask?: (taskId: string) => void;
   activeMember: MemberId;
+  inboxJump?: number;
+  delegationPreview?: ReactNode;
   onSelectMember: (member: MemberId) => void;
   entries: InboxEntrySummary[];
-  inboxCountsByMember: Record<MemberId, number | null>;
-  totalInboxCount: number | null;
+  inboxCountsByMember: Partial<Record<MemberId, number | null>>;
   loading: boolean;
   error: string | null;
   selectedHandoffId: string | null;
@@ -271,6 +325,7 @@ export function RightInspectorDrawer({
   getProjectModelCapabilities,
   onUpdateTaskMemberModel,
   executionPermissionsApi,
+  textReassignmentMembers,
   projectDirectory,
   executionPermissionsRefreshKey = '',
   onControlTask,
@@ -278,10 +333,10 @@ export function RightInspectorDrawer({
   tasks = [],
   onSelectTask,
   activeMember,
+  inboxJump, delegationPreview,
   onSelectMember,
   entries,
   inboxCountsByMember,
-  totalInboxCount,
   loading,
   error,
   selectedHandoffId,
@@ -305,10 +360,14 @@ export function RightInspectorDrawer({
   );
   const [tidyPending, setTidyPending] = useState(false);
   const [tidyError, setTidyError] = useState<string | null>(null);
-  const [openedDelivery, setOpenedDelivery] = useState<string | null>(null);
-  useEffect(() => {
-    if (!selectedHandoffId || !isOpen || activeTab !== 'inbox') setOpenedDelivery(null);
-  }, [selectedHandoffId, isOpen, activeTab]);
+  const selectedCard = useRef<HTMLButtonElement>(null);
+  const targetVisible = entries.some(entry => entry.handoffId === selectedHandoffId) && !loading;
+  const targetLoaded = Boolean(detail && detail.handoffId === selectedHandoffId && detail.recipient === activeMember);
+  useLayoutEffect(() => {
+    if (isOpen && activeTab === 'inbox' && targetVisible) {
+      selectedCard.current?.scrollIntoView?.({ block: 'start', inline: 'nearest' });
+    }
+  }, [selectedHandoffId, activeMember, targetVisible, targetLoaded, isOpen, activeTab, inboxJump]);
 
   useEffect(() => {
     if (!isOpen || isModalBlockingEscape) return;
@@ -334,7 +393,9 @@ export function RightInspectorDrawer({
     ? task.allowedActions
     : [];
 
-  const tabMembers: MemberId[] = ['user', ...ALL_ASSISTANTS];
+  const tabMembers: MemberId[] = ['user', ...ASSISTANT_ROSTER];
+  const nativeMembers = (project?.activeMembers ?? ALL_ASSISTANTS).filter(member => !isWorkBuddyMember(member));
+  const newestReceipt = entries.findIndex(item => item.submittedAt || item.receiptPreview || item.recipient === 'user');
 
   const defaultInboxTarget: MemberId = participants.includes(
     'antigravity',
@@ -416,7 +477,6 @@ export function RightInspectorDrawer({
           >
             <Inbox size={14} aria-hidden="true" />
             <span>收件箱</span>
-            <span className="tab-badge">{totalInboxCount ?? '—'}</span>
           </button>
         </div>
 
@@ -434,7 +494,7 @@ export function RightInspectorDrawer({
                       {getTaskModeLabel(task.mode)}
                     </span>
                     <span className={`status-pill status-${task.status}`}>
-                      {getTaskStatusLabel(task.status)}
+                      {getTaskStatusLabel(task)}
                     </span>
                     <span className="version-chip">
                       当前输入版本：{task.currentVersion}
@@ -478,12 +538,14 @@ export function RightInspectorDrawer({
                   </dl>
 
                   <TaskModelEditor key={JSON.stringify([task.projectId, task.taskId])}
-                    members={project?.activeMembers ?? ALL_ASSISTANTS} models={task.memberModels}
+                    members={[...nativeMembers, ...WORKBUDDY_MEMBERS.filter(member =>
+                      textReassignmentMembers?.includes(member) || task.memberModels?.[member])]}
+                    models={task.memberModels} efforts={task.memberEfforts} geminiSlot={task.geminiSlot ?? undefined}
                     load={getProjectModelCapabilities}
                     onSave={task.archivedAt || project?.archivedAt ? undefined : onUpdateTaskMemberModel} />
                   {executionPermissionsApi && <TaskPermissionEditor key={JSON.stringify([task.projectId, task.taskId])}
                     directory={projectDirectory}
-                    task={task} members={project?.activeMembers ?? ALL_ASSISTANTS} api={executionPermissionsApi}
+                    task={task} members={nativeMembers} textReassignmentMembers={textReassignmentMembers} api={executionPermissionsApi}
                     disabled={Boolean(task.archivedAt || project?.archivedAt)} refreshKey={executionPermissionsRefreshKey}
                     onControl={onControlTask} onRefresh={onRefresh} />}
 
@@ -683,7 +745,7 @@ export function RightInspectorDrawer({
                           <span className="task-session-title">{item.title}</span>
                           <span className="task-session-meta">
                             {getTaskModeLabel(item.mode)} ·{' '}
-                            {getTaskStatusLabel(item.status)}
+                            {getTaskStatusLabel(item)}
                           </span>
                         </button>
                       </li>
@@ -708,13 +770,17 @@ export function RightInspectorDrawer({
                 const isSelected = memberId === activeMember;
                 const profile = getMemberProfile(memberId);
                 const isOperator = memberId === 'user';
-                const memberCount = inboxCountsByMember[memberId];
+                const tabName = isOperator ? '我的' : memberId === 'workbuddy' ? 'WB 国内' :
+                  memberId === 'workbuddy-intl' ? 'WB 国际' : profile.name;
+                const memberCount = inboxCountsByMember[memberId] ?? (isWorkBuddyMember(memberId) && !(memberId in inboxCountsByMember) ? 0 : null);
                 return (
                   <button
                     key={memberId}
                     type="button"
                     role="tab"
                     aria-selected={isSelected}
+                    aria-label={`${isOperator ? '我的收件箱' : profile.name + '收件箱'} ${memberCount ?? '加载中'}`}
+                    title={`${isOperator ? '我的' : profile.name}收件箱 · ${memberCount ?? '加载中'}`}
                     className={`member-tab ${isSelected ? 'is-selected' : ''} ${profile.accentClass} ${isOperator ? 'is-operator-tab' : ''}`}
                     onClick={() => onSelectMember(memberId)}
                   >
@@ -725,10 +791,10 @@ export function RightInspectorDrawer({
                       <MemberEmblem memberId={memberId} />
                     </span>
                     <span className="member-tab-name">
-                      {isOperator ? '我的收件箱' : profile.name}
+                      {tabName}
                     </span>
                     <span className={`member-tab-count ${memberCount !== null && memberCount > 0 ? 'has-items' : ''}`}>
-                      {memberCount ?? '—'}
+                      {memberCount !== null && memberCount > 999 ? '999+' : memberCount ?? '—'}
                     </span>
                   </button>
                 );
@@ -736,6 +802,8 @@ export function RightInspectorDrawer({
             </div>
 
             <div className="drawer-scroll-body">
+              {task && (activeMember==='user'||activeMember==='gemini') && <InboxPending task={task}/>}
+              {activeMember==='user' && delegationPreview}
               {!project ? (
                 <div className="empty-mini">请先选择合作项目。</div>
               ) : loading ? (
@@ -769,8 +837,12 @@ export function RightInspectorDrawer({
                 </div>
               ) : (
                 <ul className="inbox-list" role="list">
-                  {entries.map((entry) => {
+                  {entries.map((entry, index) => {
                     const isExpanded = entry.handoffId === selectedHandoffId;
+                    const worker = entry.assignedTo ?? entry.receiptPreview?.memberId ?? (entry.recipient !== 'user' ? entry.recipient : undefined);
+                    const destination = entry.deliverTo ?? (entry.recipient === 'user' ? 'user' : undefined);
+                    const returned = Boolean(entry.submittedAt || entry.receiptPreview || entry.recipient === 'user');
+                    const when = entry.submittedAt || entry.createdAt;
                     const deliveryKey = JSON.stringify([entry.projectId, entry.taskId, activeMember, entry.handoffId]);
                     const matchedDetail =
                       isExpanded &&
@@ -790,12 +862,23 @@ export function RightInspectorDrawer({
                         <button
                           type="button"
                           className="inbox-card-trigger"
+                          ref={isExpanded ? selectedCard : undefined}
                           aria-expanded={isExpanded}
                           onClick={() => {
-                            setOpenedDelivery(!isExpanded && entry.receiptPreview ? deliveryKey : null);
                             onToggleHandoff(entry.handoffId);
                           }}
                         >
+                          <div className="inbox-envelope-route">
+                            <strong>{returned
+                              ? worker && destination ? `${getMemberProfile(worker).name}交回给${getMemberProfile(destination).name}` : '交接回执'
+                              : `${getMemberProfile(entry.sender).name}${entry.kind === 'notice' ? '通知' : '派给'}${getMemberProfile(entry.recipient).name}`}</strong>
+                            {returned && index === newestReceipt &&
+                              <span className="inbox-latest">最新回执</span>}
+                          </div>
+                          <div className="inbox-envelope-meta">
+                            {returned && worker && <span>{getMemberProfile(entry.sender).name}派给{getMemberProfile(worker).name}</span>}
+                            {when && <time dateTime={when} title={`北京时间 ${formatInboxTime(when)}`}>{entry.submittedAt ? '送达' : '派发'} {formatInboxTime(when)}</time>}
+                          </div>
                           {entry.receiptPreview ? (
                             <div className="inbox-card-top">
                               <ReceiptOverview receipt={entry.receiptPreview}
@@ -825,15 +908,12 @@ export function RightInspectorDrawer({
                                   )}
                                 </span>
                               </div>
-    
+
                               <div className="inbox-card-title-row">
                                 <strong>{entry.taskTitle}</strong>
                               </div>
-    
+
                               <div className="inbox-card-meta">
-                                <span>
-                                  来自：{getMemberProfile(entry.sender).name}
-                                </span>
                                 <span>附件 {entry.evidenceCount}</span>
                               </div>
                             </>
@@ -866,7 +946,7 @@ export function RightInspectorDrawer({
                               </div>
                             ) : matchedDetail?.receipt ? (
                               <ReceiptCard
-                                key={deliveryKey} openDelivery={openedDelivery === deliveryKey}
+                                key={deliveryKey} openDelivery
                                 detail={matchedDetail} receipt={matchedDetail.receipt} preview={entry.receiptPreview}
                                 task={task} workflow={workflowInfo} onOpenDecision={onOpenWorkflowDecision}
                                 onOpenEvidence={onOpenEvidence}

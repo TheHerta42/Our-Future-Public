@@ -1,0 +1,25 @@
+.cloud-trace{display:grid;gap:5px;line-height:1.55;font-size:12px;min-width:0;max-width:100%;overflow-wrap:anywhere;color:#454e68;letter-spacing:normal;text-align:left;font-variant-numeric:tabular-nums}
+.cloud-trace>div{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px}
+.cloud-trace b{color:#333b68}
+.cloud-trace>div:first-child{font-size:13px;color:#694611}
+.cloud-inbox-hold{background:#fff8e9;border:1px solid #f0dcaf;border-radius:12px;color:#825113;font-size:13px;line-height:1.5;padding:12px 14px;margin-bottom:12px}
+.cloud-inbox-hold .cloud-trace{margin:7px 0}
+.cloud-check{display:grid;gap:10px;line-height:1.65;margin-top:10px;font-size:14px}
+.cloud-check p{margin:0}
+.cloud-check label{display:flex;gap:9px;font-weight:600;color:#753f07}
+.cloud-check>div{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
+.dispatch-issue-strip .cloud-trace{flex-basis:100%;width:100%;gap:4px;padding-block:2px}
+.dispatch-issue-strip:has(.cloud-trace){align-items:center;padding-block:8px}
+.dispatch-issue-strip:has(.cloud-trace) .subtle-button{background:#fffaf1;border:1px solid #eed5a2;color:#774715;border-radius:9px;padding:7px 11px;line-height:1.5;flex-shrink:0}
+.dispatch-issue-strip:has(.cloud-trace) .subtle-button:hover:enabled{background:white}
+.cloud-trace>div:first-child span {padding-left:10px;border-left:1px solid #dcc69d}
+.cloud-trace>div:first-child>span:first-child{border-left:0;padding-left:0}
+.cloud-trace:not([data-brief])>div:last-child {color:#566079}
+.cloud-trace[data-brief=true]:has(+.reading-frame){padding:8px 16px;background:#f4f7fc;border-block:1px solid #e9edf7}
+@media(max-width:780px){
+ .dispatch-issue-strip:has(.cloud-trace){align-items:flex-start;flex-wrap:wrap}
+ .dispatch-issue-strip .dispatch-issue-context:has(.cloud-trace){width:calc(100% - 28px)}
+ .dispatch-issue-strip:has(.cloud-trace) .subtle-button{margin-left:24px}
+}
+.execution-run-row.cloud-details{display:block;grid-column:1/-1;padding:7px;background:#f7f8fb;border-radius:7px}
+.status-reconciling{background:#fff2d8;color:#8d5008}

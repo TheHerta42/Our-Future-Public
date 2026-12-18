@@ -240,6 +240,13 @@ export function createAntigravitySidecarLaunch(config) {
   };
   launch.inspectContinuation = ({ projectId, nativeProjectId, workspaceDir, runId, resumeSessionId, signal }) =>
     launch({ projectId, nativeProjectId, workspaceDir, runId, resumeSessionId, inspectOnly: true, signal });
+  launch.heartbeat = async () => {
+    const mailbox = await verified;
+    if (!mailbox) return null;
+    const ready = await readPacket(mailbox, 'ready', join(mailbox.queue, 'ready.json'));
+    if (!ready || !Number.isSafeInteger(ready.at)) return null;
+    return { fresh: Math.abs(Date.now() - ready.at) <= requestLifetime + 3000, at: ready.at };
+  };
   return launch;
 }
 

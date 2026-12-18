@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { directoryKey } from './directory-grants.js';
 import { prepareTurnTools } from './turn-tools.js';
+import { createContextReader, withContextUsage } from './context-pressure.js';
 import { modelLimitReason } from './model-limits.js';
 import { NATIVE_TOOL_DENIAL, nativeToolLabel } from './hub-tool-names.js';
 
@@ -12,10 +13,12 @@ const failed = (status, code) => ({ status, code });
 const pendingInput = agent => agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0;
 
 export function createDesktopTurns(ctx, { hubOrigin, signal, prepareTools = prepareTurnTools }) {
+  const readContextUsage = createContextReader(ctx);
   const runs = new Map();
   const sessions = new Map();
   const currentAgent = sessionId => ctx.agents.get(sessionId);
   const snapshot = run => ({ sessionId: run.sessionId, state: run.state, ...(run.reason && { reason: run.reason }),
+    ...(run.contextAtDispatch && { contextAtDispatch: run.contextAtDispatch }),
     ...(run.blockedTools.size && { blockedTools: [...run.blockedTools] }) });
   const sameRun = (run, input, directory) => run.sessionId === input.sessionId && run.directory === directoryKey(directory);
 
@@ -86,7 +89,7 @@ export function createDesktopTurns(ctx, { hubOrigin, signal, prepareTools = prep
       run.cleanup.push(tools.dispose);
       prepareSignal.throwIfAborted();
       if (pendingInput(agent)) return failed(409, 'session/busy');
-      const allowedTools = new Set(tools.names);
+      const allowedTools = new Set([...tools.names, 'todo_write']);
       run.cleanup.push(agent.ctx.tools.guard(call => {
         if (call.agent === agent && run.turn !== null && !terminalStates.has(run.state) && !allowedTools.has(call.name)) {
           if (run.blockedTools.size < 32) run.blockedTools.add(nativeToolLabel(call.name));
@@ -109,8 +112,9 @@ export function createDesktopTurns(ctx, { hubOrigin, signal, prepareTools = prep
         if (owner === agent) settle(run, 'interrupted');
       }));
       attempted = true;
+      run.contextAtDispatch = readContextUsage(agent.session);
       const acceptance = await ctx.sessionController.prompt({ sessionId: run.sessionId, requestId: run.id, mode: 'queue',
-        content: [{ type: 'text', text: input.prompt }] }, prepareSignal);
+        content: [{ type: 'text', text: withContextUsage(input.prompt, run.contextAtDispatch) }] }, prepareSignal);
       if (acceptance?.accepted !== true) throw new Error('No verified prompt acceptance');
       return snapshot(run);
     })).then(result => {

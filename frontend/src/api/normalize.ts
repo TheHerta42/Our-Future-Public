@@ -1,8 +1,11 @@
+import { isMemberEffort, isReasoningLevel, type TaskMemberEfforts } from '../types/hub';
 import {
   ALL_ASSISTANTS,
+  ASSISTANT_ROSTER,
   DEFAULT_WORKFLOW_ROLES,
   getMemberProfile,
   isAssistantMemberId,
+  isWorkBuddyMember,
   isMemberId,
 } from '../constants/members';
 import { isModelId } from '../lib/modelId';
@@ -47,7 +50,10 @@ import type {
   WorkflowRequirementReference,
   WorkflowRevision,
   WorkflowRoles,
+  WorkflowSessionGroups,
+  WorkflowStageEfforts,
   WorkflowStageId,
+  WorkflowStageModels,
   WorkspaceSummary,
 } from '../types/hub';
 
@@ -92,10 +98,11 @@ function normalizeTaskStatus(value: unknown): TaskStatus {
     case 'pause_requested':
       return 'pausing';
     case 'needs_review':
+    case 'awaiting_decisions':
     case 'reconciling':
       return 'needs_check';
     default:
-      return 'queued';
+      return value ? 'needs_check' : 'queued';
   }
 }
 
@@ -110,8 +117,9 @@ function normalizeTimelineStatus(value: unknown): TimelineEventStatus {
     case 'superseded':
     case 'info':
       return value;
-    case 'pause_requested':
     case 'reconciling':
+      return 'reconciling';
+    case 'pause_requested':
       return 'claimed';
     case 'revoked':
       return 'superseded';
@@ -195,15 +203,33 @@ export function normalizeWorkflowInfo(raw: unknown): WorkflowInfo | null {
 
   const rawRoles = isRecord(raw.roles) ? raw.roles : {};
   const roles: WorkflowRoles = { ...DEFAULT_WORKFLOW_ROLES };
+  const sessionPolicy = raw.sessionPolicy === 'shared' || raw.sessionPolicy === 'custom'
+    || raw.sessionPolicy === 'stage' ? raw.sessionPolicy : undefined;
+  const sessionGroups: WorkflowSessionGroups = {};
+  const stageModels: WorkflowStageModels = {};
+  const stageEfforts: WorkflowStageEfforts = {};
   for (const stage of VALID_WORKFLOW_STAGES) {
     const candidate = rawRoles[stage];
     if (isAssistantMemberId(candidate)) {
       roles[stage] = candidate;
     }
+    const group = isRecord(raw.sessionGroups) && workflowStage(raw.sessionGroups[stage]);
+    if (group && sessionPolicy === 'custom') sessionGroups[stage] = group;
+    if (isRecord(raw.stageModelOwners) && raw.stageModelOwners[stage] !== roles[stage]) continue;
+    const model = isRecord(raw.stageModels) && raw.stageModels[stage];
+    if (isModelId(model)) stageModels[stage] = model;
+    const effort = isRecord(raw.stageEfforts) && raw.stageEfforts[stage];
+    if (isMemberEffort(roles[stage], effort)) {
+      stageEfforts[stage] = effort;
+    }
   }
 
   return {
     workflowId,
+    sessionPolicy,
+    ...(sessionPolicy === 'custom' && { sessionGroups }),
+    ...(Object.keys(stageModels).length > 0 && { stageModels }),
+    ...(Object.keys(stageEfforts).length > 0 && { stageEfforts }),
     inputVersion: asString(raw.inputVersion) || undefined,
     recentChatter: normalizeChatter(raw.recentChatter),
     waitingReceiptId: asString(raw.waitingReceiptId) || undefined,
@@ -214,6 +240,8 @@ export function normalizeWorkflowInfo(raw: unknown): WorkflowInfo | null {
     holdAfterHandoffId: asString(raw.holdAfterHandoffId) || undefined,
     heldNextStage: workflowStage(raw.heldNextStage),
     heldReceiptId: asString(raw.heldReceiptId) || undefined,
+    heldDesktopMember: isWorkBuddyMember(raw.heldDesktopMember) ? raw.heldDesktopMember
+      : raw.heldForWorkBuddy === true ? 'workbuddy' : undefined,
     heldRecipientChanged: raw.heldRecipientChanged === true,
     nextStage: workflowStage(raw.nextStage),
     returnTargets: Array.isArray(raw.returnTargets) ? raw.returnTargets.flatMap(target => {
@@ -367,7 +395,13 @@ export function normalizeProject(raw: unknown): ProjectSummary | null {
     workspaceLabel,
     tags: normalizeTags(raw.tags, workspaceLabel),
     taskCount: asNumber(raw.taskCount, 0),
-    activeMembers: normalizeAssistantList(raw.activeMembers),
+    activeMembers: normalizeAssistantList(raw.activeMembers).filter(id=>!normalizeAssistantList(raw.excludedMembers).includes(id)),
+    ...(Array.isArray(raw.excludedMembers) && {excludedMembers:normalizeAssistantList(raw.excludedMembers)}),
+    ...(asString(raw.rootDirectory) && {rootDirectory:asString(raw.rootDirectory)}),
+    ...(isRecord(raw.cloudSlots) && (raw.cloudSlots.active==='edge' || raw.cloudSlots.active==='chrome') &&
+      Array.isArray(raw.cloudSlots.held) && {cloudSlots:{active:raw.cloudSlots.active,
+        held:raw.cloudSlots.held.filter((s):s is 'edge'|'chrome'=>s==='edge'||s==='chrome')}}),
+    ...(asString(raw.recentTaskTitle) && {recentTaskTitle:asString(raw.recentTaskTitle)}),
     updatedAt: asString(raw.updatedAt),
     revision: typeof raw.revision === 'number' && Number.isSafeInteger(raw.revision) ? raw.revision : undefined,
     archivedAt: asString(raw.archivedAt) || undefined,
@@ -410,16 +444,17 @@ export function normalizeProjectConnections(raw: unknown, projectId: string): Pr
     if (state !== 'unbound' && state !== 'linked' && state !== 'session_ready' && state !== 'requested' && state !== 'manual' &&
       state !== 'unavailable' && state !== 'authorization_required') continue;
     apps.push({ member: app.member, state, detail: asString(app.detail) || null,
-      nativeProjectId: asString(app.nativeProjectId) || null, runnable: app.runnable === true });
+      nativeProjectId: asString(app.nativeProjectId) || null, runnable: app.runnable === true,
+      ...(app.directAvailable === true && {directAvailable:true}) });
   }
-  return { projectId, directory: asString(raw.directory) || null, apps };
+  return { projectId, directory: asString(raw.directory) || null, apps, ...(raw.manualDispatch===true && {manualDispatch:true}) };
 }
 
 export function normalizeWorkbenchApprovals(raw: unknown): WorkbenchApproval[] | null {
   if (!Array.isArray(raw)) return null;
   const items: WorkbenchApproval[] = [];
   for (const value of raw) {
-    if (!isRecord(value) || !isAssistantMemberId(value.member)) continue;
+    if (!isRecord(value) || (!isAssistantMemberId(value.member) && value.member !== 'gemini-edge' && value.member !== 'gemini-chrome')) continue;
     const id = asString(value.id) || asString(value.approvalId);
     const projectId = asString(value.projectId);
     const taskId = asString(value.taskId);
@@ -438,11 +473,33 @@ export function normalizeWorkbenchApprovals(raw: unknown): WorkbenchApproval[] |
   return items;
 }
 
+function cloudProgress(raw:unknown):import('../types/hub').CloudProgress|undefined {
+  if(!isRecord(raw) || (raw.slot!=='edge' && raw.slot!=='chrome')) return;
+  return {slot:raw.slot,state:asString(raw.state),phase:asString(raw.phase)||null,
+    counted:raw.counted===true,submittedAt:asString(raw.submittedAt)||null,
+    lastProgressAt:asString(raw.lastProgressAt)||null,checkedAt:asString(raw.checkedAt)||null,
+    linked:raw.linked===true,answerSaved:raw.answerSaved===true,draftSaved:raw.draftSaved===true,receiptSaved:raw.receiptSaved===true,
+    webStopped:raw.webStopped===true,pageModel:isModelId(raw.pageModel)?raw.pageModel:null,pageEffort:asString(raw.pageEffort)||null};
+}
+function cloudRoute(raw:unknown):import('../types/hub').CloudRoute|undefined {
+  if(!isRecord(raw) || (raw.slot!=='edge' && raw.slot!=='chrome')) return;
+  const item=cloudProgress(raw.last);
+  const last=item && isRecord(raw.last) && asString(raw.last.handoffId) ? {...item,
+    handoffId:asString(raw.last.handoffId),at:asString(raw.last.at),runState:asString(raw.last.runState),
+    effectiveModel:isModelId(raw.last.effectiveModel)?raw.last.effectiveModel:null}:undefined;
+  return {slot:raw.slot,busy:raw.busy===true,pendingCheck:raw.pendingCheck===true,last};
+}
+
 function normalizeDispatch(raw: unknown): TaskDispatchIssue | undefined {
   if (!isRecord(raw) || typeof raw.handoffId !== 'string' || !raw.handoffId) {
     return undefined;
   }
   const { state, handoffId } = raw;
+  const progress = isRecord(raw.readiness) ? raw.readiness : null;
+  const readiness = progress && typeof progress.received === 'number' && Number.isSafeInteger(progress.received) &&
+    typeof progress.total === 'number' && Number.isSafeInteger(progress.total) && progress.received >= 0 &&
+    progress.received < progress.total && progress.total <= ASSISTANT_ROSTER.length
+    ? { received:progress.received, total:progress.total } : undefined;
   if (state !== 'authentication_required' && state !== 'failed' &&
     state !== 'waiting_approval' && state !== 'needs_check' &&
     state !== 'model_blocked') return undefined;
@@ -453,7 +510,13 @@ function normalizeDispatch(raw: unknown): TaskDispatchIssue | undefined {
     runId: asString(raw.runId) || undefined,
     detail: asString(raw.detail),
     attemptedAt: asString(raw.attemptedAt),
+    ...(raw.recipient==='gemini' && isRecord(raw.cloud) && {cloud:cloudProgress(raw.cloud)}),
+    ...(typeof raw.waitingSince === 'string' && { waitingSince: raw.waitingSince }),
+    ...(typeof raw.startConfirmed === 'boolean' && { startConfirmed: raw.startConfirmed }),
+    ...(typeof raw.busyAttempts === 'number' && raw.busyAttempts > 0 && { busyAttempts: raw.busyAttempts }),
     canRetry: raw.canRetry === true,
+    ...(readiness && {readiness}),
+    ...(raw.notSent === true && raw.recipient === 'gemini' && { notSent: true }),
     ...(raw.canRecover === true && { canRecover: true }),
     ...(raw.canStartOnce === true && { canStartOnce: true }),
   };
@@ -462,11 +525,21 @@ function normalizeDispatch(raw: unknown): TaskDispatchIssue | undefined {
 function normalizeMemberModels(raw: unknown): TaskMemberModels | undefined {
   if (!isRecord(raw)) return undefined;
   const choices: TaskMemberModels = {};
-  for (const member of ALL_ASSISTANTS) {
+  for (const member of ASSISTANT_ROSTER) {
     const model = raw[member];
     if (isModelId(model)) choices[member] = model;
   }
   return choices;
+}
+
+function normalizeEfforts(raw: unknown): TaskMemberEfforts | undefined {
+  if (!isRecord(raw)) return;
+  const efforts: TaskMemberEfforts = {};
+  for (const member of ASSISTANT_ROSTER) {
+    const level = raw[member];
+    if (isMemberEffort(member, level)) efforts[member] = level;
+  }
+  return Object.keys(efforts).length ? efforts : undefined;
 }
 
 export function normalizeTask(raw: unknown): TaskSummary | null {
@@ -490,10 +563,16 @@ export function normalizeTask(raw: unknown): TaskSummary | null {
     title: asString(raw.title, taskId),
     goal: asString(raw.goal),
     memberModels: normalizeMemberModels(raw.memberModels),
+    memberEfforts: normalizeEfforts(raw.memberEfforts),
+    geminiSlot: raw.geminiSlot === 'edge' || raw.geminiSlot === 'chrome' ? raw.geminiSlot : null,
+    ...(raw.soloScope===null || raw.soloScope==='text' || raw.soloScope==='read' || raw.soloScope==='edit' || raw.soloScope==='work' ? {soloScope:raw.soloScope}:{}),
+    ...(raw.cloudRoute ? {cloudRoute:cloudRoute(raw.cloudRoute)}:{}),
     capturedGoals: normalizeCapturedGoals(raw.capturedGoals),
     supportsGoalCapture,
     mode: normalizeTaskMode(raw.mode),
     status: normalizeTaskStatus(raw.status),
+    ...(raw.awaitingTeamReply === true && {awaitingTeamReply:true}),
+    ...(typeof raw.teamActivity === 'string' && raw.teamActivity.length <= 24 && {teamActivity:raw.teamActivity}),
     initiator: normalizeMemberId(raw.initiator, 'codex'),
     currentOwner: normalizeMemberId(raw.currentOwner, 'codex'),
     resultRecipient: normalizeMemberId(
@@ -508,6 +587,8 @@ export function normalizeTask(raw: unknown): TaskSummary | null {
         : undefined,
     allowedActions,
     dispatch: normalizeDispatch(raw.dispatch),
+    ...(Array.isArray(raw.dispatchIssues) && { dispatchIssues: raw.dispatchIssues
+      .map(normalizeDispatch).filter((issue): issue is TaskDispatchIssue => Boolean(issue)) }),
     ...(Array.isArray(raw.pendingHandoffDecisions) && {
       pendingHandoffDecisions: raw.pendingHandoffDecisions.flatMap((value: unknown) => {
         if (!isRecord(value) || !isAssistantMemberId(value.member)) return [];
@@ -559,6 +640,21 @@ export function normalizeExecutionRun(raw: unknown): ExecutionRun | null {
   const recipient = normalizeMemberId(raw.recipient, 'codex') as AssistantMemberId;
   const errorCode = asString(raw.errorCode) || null;
   const sessionBusyOrigin = isRecord(raw.metadata) ? raw.metadata.sessionBusyOrigin : undefined;
+  const metadata: NonNullable<ExecutionRun['metadata']> = {};
+  if (recipient === 'deepseek') {
+    if (errorCode === 'provider_session_busy' &&
+      (sessionBusyOrigin === 'acp_write_handle' || sessionBusyOrigin === 'deepseek_desktop_bridge')) {
+      metadata.sessionBusyOrigin = sessionBusyOrigin;
+    }
+    const usage = isRecord(raw.metadata) ? raw.metadata.contextAtDispatch : null;
+    if (isRecord(usage)) {
+      const { pressureTokens, contextWindow } = usage;
+      if (typeof pressureTokens === 'number' && Number.isSafeInteger(pressureTokens) && pressureTokens >= 0 &&
+        typeof contextWindow === 'number' && Number.isSafeInteger(contextWindow) && contextWindow > 0) {
+        metadata.contextAtDispatch = { pressureTokens, contextWindow };
+      }
+    }
+  }
   return {
     runId,
     handoffId,
@@ -567,15 +663,17 @@ export function normalizeExecutionRun(raw: unknown): ExecutionRun | null {
     state: asString(raw.state),
     createdAt: asString(raw.createdAt),
     startedAt: asString(raw.startedAt) || null,
+    ...(typeof raw.queuedAt === 'string' && { queuedAt: raw.queuedAt }),
+    ...(typeof raw.budgetPausedAt === 'string' && { budgetPausedAt: raw.budgetPausedAt }),
+    ...(typeof raw.unconfirmedAt === 'string' && { unconfirmedAt: raw.unconfirmedAt }),
     endedAt: asString(raw.endedAt) || null,
     requestedModel: asString(raw.requestedModel) || null,
     effectiveModel: asString(raw.effectiveModel) || null,
     modelSource: normalizeModelSource(raw.modelSource),
+    ...(recipient==='gemini' && isRecord(raw.cloud) && {cloud:cloudProgress(raw.cloud)}),
     provider: asString(raw.provider) || null,
     errorCode,
-    ...(recipient === 'deepseek' && errorCode === 'provider_session_busy' &&
-      (sessionBusyOrigin === 'acp_write_handle' || sessionBusyOrigin === 'deepseek_desktop_bridge') &&
-      { metadata: { sessionBusyOrigin } }),
+    ...(Object.keys(metadata).length > 0 && { metadata }),
     approvalCount: asNumber(raw.approvalCount, 0),
     detail: asString(raw.detail) || null,
   };
@@ -590,7 +688,14 @@ export function normalizeExecutionRunList(raw: unknown): ExecutionRun[] {
 
 export function normalizeRunnerCapabilities(raw: unknown): RunnerModelCapabilities | null {
   if (!isRecord(raw)) return null;
+  const reasoning = Array.isArray(raw.reasoning) ? raw.reasoning.flatMap(row => {
+    if (!isRecord(row) || !isModelId(row.model) || !Array.isArray(row.levels)) return [];
+    const levels = [...new Set(row.levels.filter(isReasoningLevel))];
+    const current = isReasoningLevel(row.current) && levels.includes(row.current) ? row.current : null;
+    return levels.length ? [{model: row.model, levels, current}] : [];
+  }) : [];
   return {
+    ...(reasoning.length && { reasoning }),
     probed: raw.probed === true,
     authStatus: asString(raw.authStatus, 'unknown'),
     defaultModel: asString(raw.defaultModel) || null,
@@ -631,8 +736,12 @@ export function normalizeTimelineEvent(raw: unknown): PublicTimelineEvent | null
     ? { handoffId: quick.handoffId, recipient: quick.recipient, status: normalizeTimelineStatus(quick.status), canMerge: quick.canMerge === true }
     : undefined;
   const workflowRequirement = normalizeWorkflowRequirementReference(raw.workflowRequirement);
+  // In daily desktop turns only the operator's timeline can contain the full
+  // authorized answer. Never substitute private result fields for a summary.
+  const desktopReply = eventType==='receipt' && isWorkBuddyMember(raw.sender) &&
+    !receiptPreview?.stage && rawSummary.trim().length>0;
   const summary = legacyTerminalExit ? `工作区终端执行完毕，退出码 ${legacyTerminalExit[1]}。详细输出已返回本次交办。`
-    : receiptPreview?.handoffMessage ?? rawSummary;
+    : desktopReply ? rawSummary : receiptPreview?.handoffMessage ?? rawSummary;
   const legacyTool = legacyTerminalExit || (kind === 'message' && raw.status === 'info'
     && isAssistantHandoff && legacyToolSummaries.some(pattern => pattern.test(summary)));
 
@@ -705,6 +814,7 @@ function normalizeReceiptPreview(raw: unknown): ReceiptPreview | undefined {
   const handoffMessage = asString(raw.handoffMessage).trim() || asString(raw.summary).trim();
   if (!handoffMessage) return undefined;
   return { memberId: raw.memberId, stage: workflowStage(raw.stage), outcome, handoffMessage,
+    ...(typeof raw.bodyLength==='number' && Number.isSafeInteger(raw.bodyLength) && raw.bodyLength>0 && {bodyLength:raw.bodyLength}),
     receiptId: asString(raw.receiptId) || undefined,
     decisionResolution: normalizeDecisionResolution(raw.decisionResolution),
     transition: normalizeTransition(raw.transition), checkStats: normalizeCheckStats(raw.checkStats) };
@@ -729,6 +839,9 @@ export function normalizeInboxEntry(raw: unknown): InboxEntrySummary | null {
     taskTitle: asString(raw.taskTitle, taskId),
     handoffId,
     sender: normalizeMemberId(raw.sender, 'user'),
+    assignedTo: isMemberId(raw.assignedTo) ? raw.assignedTo : undefined,
+    submittedAt: asString(raw.submittedAt) || undefined,
+    deliverTo: isMemberId(raw.deliverTo) ? raw.deliverTo : undefined,
     recipient: raw.recipient,
     sequence: asNumber(raw.sequence, 1),
     kind: normalizeInboxKind(raw.kind),
@@ -852,6 +965,7 @@ export function normalizeInboxDetail(raw: unknown): InboxHandoffDetail | null {
     handoffId,
     sender,
     recipient: raw.recipient,
+    assignedTo: isMemberId(raw.assignedTo) ? raw.assignedTo : undefined,
     sequence: asNumber(raw.sequence, 1),
     kind: normalizeInboxKind(raw.kind),
     body: asString(raw.body),
